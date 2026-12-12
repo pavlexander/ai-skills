@@ -4,9 +4,9 @@ Small, self-contained skills for T3 Code and other Agent Skills harnesses.
 
 ## Skills
 
-### antigravity-usage-bars
+### ag-usage
 
-A compact Antigravity usage card for T3 Code.
+Antigravity usage for T3 Code: a compact card with the 5-hour and weekly windows. Also installable under the descriptive name `antigravity-usage`.
 
 - Reads the live quota with `agy usage --json`.
 - Shows the 5-hour and weekly windows.
@@ -15,7 +15,7 @@ A compact Antigravity usage card for T3 Code.
 - Black line: 50% of the pool.
 - Footer: input, cached, output, reasoning and call counts.
 
-The personal share is calibrated with `antigravity-usage-bars/config.json`. The default weekly pool is 1.536B tokens, so the 50% line is 768M. Change it if you get a better calibration.
+The personal share is calibrated with `ag-usage/config.json`. The default weekly pool is 1.536B tokens, so the 50% line is 768M. Change it if you get a better calibration.
 
 ## Install
 
@@ -36,7 +36,7 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Both installers copy `antigravity-usage-bars` into `~/.agents/skills` by default. If the target already exists:
+Both installers copy the skill into `~/.agents/skills` as `ag-usage` by default. If the target already exists:
 
 - Identical files are detected and left alone.
 - Different files prompt before replacing.
@@ -47,24 +47,27 @@ Both installers copy `antigravity-usage-bars` into `~/.agents/skills` by default
 | --- | --- | --- |
 | `-All` | `--all` | Also install into `~/.claude/skills` and `~/.gemini/config/skills` |
 | `-Force` | `--force` | Replace without prompting |
+| `-Name antigravity-usage` | `--name antigravity-usage` | Install under the descriptive alias |
 | `-SkillsDir PATH` | `--skills-dir PATH` | Use a custom skills root |
 
 Examples:
 
 ```powershell
 .\install.ps1 -All
+.\install.ps1 -Name antigravity-usage
 .\install.ps1 -Force
 ```
 
 ```bash
 ./install.sh --all
+./install.sh --name antigravity-usage
 ./install.sh --force
 ```
 
 ## Use
 
 1. Open T3 Code's command palette and run **Restart agent session**.
-2. Type `$` in the composer and pick `antigravity-usage-bars`.
+2. Type `$` in the composer and pick `ag-usage` (or `antigravity-usage` if you installed the alias).
 
 ## Requirements
 

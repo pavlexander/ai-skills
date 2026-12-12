@@ -1,9 +1,9 @@
 ---
-name: antigravity-usage-bars
+name: ag-usage
 description: Show Antigravity quota as a compact usage card (5-hour and weekly), with the shared pool, your own share, and a 50% marker. Use when asked for Antigravity usage, quota, limits, or usage bars.
 ---
 
-# Antigravity usage bars
+# AG usage bars
 
 Render one card with two rows: 5-hour first, weekly second. The pale part of each bar is the shared pool; the strong part is this PC's share. The black line is 50%.
 

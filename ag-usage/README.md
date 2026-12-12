@@ -1,6 +1,6 @@
-# Antigravity usage bars
+# AG usage
 
-A T3 Code skill that shows Antigravity quota as one compact card: 5-hour first, weekly second.
+Antigravity usage for T3 Code: a compact card with the 5-hour and weekly windows.
 
 Each bar has two layers:
 
@@ -36,9 +36,37 @@ The 5-hour pool defaults to one week's even pace: `weeklyPoolTokens * 5 / 168`.
 - T3 Code with the Antigravity provider signed in. The skill reads quota with `agy usage --json`.
 - Windows uses `scripts/quota.ps1`; macOS and Linux use `scripts/quota.py`.
 
-## Install by copying
+## Install
 
-Copy the whole `antigravity-usage-bars` folder into the skills folder of the agent you use:
+From the public repo:
+
+```powershell
+git clone https://github.com/pavlexander/ai-skills.git
+cd ai-skills
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+```bash
+git clone https://github.com/pavlexander/ai-skills.git
+cd ai-skills
+./install.sh
+```
+
+The default install name is `ag-usage`. For the descriptive alias, use:
+
+```powershell
+.\install.ps1 -Name antigravity-usage
+```
+
+```bash
+./install.sh --name antigravity-usage
+```
+
+To install into `.agents`, `.claude` and `.gemini/config` at once, add `-All` or `--all`.
+
+## Manual install
+
+Copy the whole `ag-usage` folder into the skills folder of the agent you use:
 
 | Agent | Folder |
 | --- | --- |
@@ -48,17 +76,7 @@ Copy the whole `antigravity-usage-bars` folder into the skills folder of the age
 
 On macOS and Linux, the same paths start at `~`.
 
-Then open the T3 Code command palette and run **Restart agent session**. Type `$` in the composer and pick `antigravity-usage-bars`.
-
-## Install from a git repo
-
-Put this folder in a GitHub repo, then either:
-
-```
-npx skills add OWNER/REPO -g
-```
-
-or, if your T3 Code build has **Settings → Skills → Add skills**, paste the repo there.
+Then open the T3 Code command palette and run **Restart agent session**. Type `$` in the composer and pick `ag-usage`.
 
 ## Use
 
