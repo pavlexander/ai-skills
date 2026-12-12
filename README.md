@@ -1,0 +1,74 @@
+# AI skills
+
+Small, self-contained skills for T3 Code and other Agent Skills harnesses.
+
+## Skills
+
+### antigravity-usage-bars
+
+A compact Antigravity usage card for T3 Code.
+
+- Reads the live quota with `agy usage --json`.
+- Shows the 5-hour and weekly windows.
+- Pale layer: the shared pool's usage.
+- Strong layer: this PC's share, estimated from local T3 token history.
+- Black line: 50% of the pool.
+- Footer: input, cached, output, reasoning and call counts.
+
+The personal share is calibrated with `antigravity-usage-bars/config.json`. The default weekly pool is 1.536B tokens, so the 50% line is 768M. Change it if you get a better calibration.
+
+## Install
+
+### Windows
+
+```powershell
+git clone https://github.com/pavlexander/ai-skills.git
+cd ai-skills
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+### Linux / macOS
+
+```bash
+git clone https://github.com/pavlexander/ai-skills.git
+cd ai-skills
+chmod +x install.sh
+./install.sh
+```
+
+Both installers copy `antigravity-usage-bars` into `~/.agents/skills` by default. If the target already exists:
+
+- Identical files are detected and left alone.
+- Different files prompt before replacing.
+
+### Options
+
+| Windows | Linux / macOS | Effect |
+| --- | --- | --- |
+| `-All` | `--all` | Also install into `~/.claude/skills` and `~/.gemini/config/skills` |
+| `-Force` | `--force` | Replace without prompting |
+| `-SkillsDir PATH` | `--skills-dir PATH` | Use a custom skills root |
+
+Examples:
+
+```powershell
+.\install.ps1 -All
+.\install.ps1 -Force
+```
+
+```bash
+./install.sh --all
+./install.sh --force
+```
+
+## Use
+
+1. Open T3 Code's command palette and run **Restart agent session**.
+2. Type `$` in the composer and pick `antigravity-usage-bars`.
+
+## Requirements
+
+- T3 Code with the Antigravity provider signed in.
+- Windows uses `scripts/quota.ps1`; macOS and Linux use `scripts/quota.py`.
+
+The skill reads quota and local token counts on your machine. It does not send prompts, files or tokens anywhere.
