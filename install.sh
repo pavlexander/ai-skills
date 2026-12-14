@@ -109,6 +109,7 @@ cleanup() {
 trap cleanup EXIT
 
 cp -R "$SOURCE/." "$STAGE/"
+find "$STAGE" -name __pycache__ -type d -prune -exec rm -rf {} +
 chmod 755 "$STAGE"
 
 if [ "$NAME" != "$SKILL_NAME" ]; then

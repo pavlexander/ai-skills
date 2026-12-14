@@ -61,6 +61,8 @@ $installed = 0
 
 try {
   Get-ChildItem -LiteralPath $source -Force | Copy-Item -Destination $stage -Recurse -Force
+  Get-ChildItem -LiteralPath $stage -Recurse -Force -Directory -Filter '__pycache__' |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
   if ($Name -ne 'ag-usage') {
     $utf8 = New-Object System.Text.UTF8Encoding($false)
