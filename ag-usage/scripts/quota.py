@@ -1,35 +1,17 @@
 #!/usr/bin/env python3
+"""Print Antigravity quota (from `agy usage --json`) plus this PC's own token usage as JSON."""
 import glob
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 DEFAULT_WEEKLY_POOL_TOKENS = 1_536_000_000
-DEFAULT_FIVE_HOUR_POOL_TOKENS = 45_714_286
-
-
-def find_agy():
-    found = shutil.which("agy") or shutil.which("agy.exe")
-    if found:
-        return found
-
-    here = os.path.dirname(os.path.abspath(__file__))
-    patterns = [
-        os.path.expanduser("~/.t3/tools/antigravity-acp/*/versions/*/agy.exe"),
-        os.path.expanduser("~/.t3/tools/antigravity-acp/*/versions/*/agy"),
-        os.path.expanduser("~/.local/bin/agy"),
-        "/Applications/Antigravity.app/Contents/Resources/bin/agy",
-        os.path.join(here, "..", "..", "..", "bin", "agy"),
-    ]
-
-    for pattern in patterns:
-        for path in sorted(glob.glob(pattern), reverse=True):
-            if os.path.isfile(path) and os.access(path, os.X_OK):
-                return path
-    return None
+SUM_KEYS = ("tokens", "uncachedInput", "cachedInput", "cacheWrite", "output", "reasoning")
 
 
 def fail(message):
@@ -37,163 +19,242 @@ def fail(message):
     raise SystemExit(1)
 
 
+def userdata_dir():
+    """T3 Code's data folder; T3CODE_HOME relocates the base folder."""
+    home = os.environ.get("T3CODE_HOME")
+    base = Path(home).expanduser() if home else Path.home() / ".t3"
+    return base / "userdata"
+
+
+def find_agy():
+    for name in ("agy", "agy.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+
+    home = Path.home()
+    here = Path(__file__).resolve().parent
+    tools = userdata_dir().parent / "tools" / "antigravity-acp"
+    patterns = [
+        str(tools / "*" / "versions" / "*" / "agy.exe"),
+        str(tools / "*" / "versions" / "*" / "agy"),
+        str(home / ".local" / "bin" / "agy"),
+        str(home / "AppData" / "Local" / "Programs" / "antigravity" / "**" / "agy.exe"),
+        "/Applications/Antigravity.app/Contents/Resources/bin/agy",
+        str(here.parents[2] / "bin" / "agy") if len(here.parents) > 2 else "",
+    ]
+
+    candidates = []
+    for pattern in patterns:
+        if not pattern:
+            continue
+        for path in glob.glob(pattern, recursive=True):
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                candidates.append(path)
+    if not candidates:
+        return None
+    # Newest build wins; plain string order would rank 1.9.0 above 1.10.0.
+    return max(candidates, key=os.path.getmtime)
+
+
 def read_config():
-    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    path = os.path.join(base, "config.json")
-    if not os.path.exists(path):
-        return DEFAULT_WEEKLY_POOL_TOKENS, DEFAULT_FIVE_HOUR_POOL_TOKENS
+    weekly = DEFAULT_WEEKLY_POOL_TOKENS
+    five_hour = None
+    path = Path(__file__).resolve().parent.parent / "config.json"
+    try:
+        config = json.loads(path.read_text(encoding="utf-8-sig"))
+        value = int(config.get("weeklyPoolTokens", weekly))
+        if value > 0:
+            weekly = value
+        value = int(config.get("fiveHourPoolTokens") or 0)
+        if value > 0:
+            five_hour = value
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass  # missing or malformed config: keep the defaults
+    return weekly, five_hour or round(weekly * 5 / 168)
 
-    with open(path, encoding="utf-8") as handle:
-        config = json.load(handle)
 
-    weekly = int(config.get("weeklyPoolTokens", DEFAULT_WEEKLY_POOL_TOKENS))
-    five_hour = int(config.get("fiveHourPoolTokens") or round(weekly * 5 / 168))
-    return weekly, five_hour
+_FRACTION = re.compile(r"\.(\d+)")
 
 
 def parse_time(value):
-    if not value:
+    """Parse an ISO-8601 time to an aware datetime. Naive values are treated as UTC."""
+    if value is None or value == "":
         return None
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if isinstance(value, (int, float)):
+        seconds = value / 1000 if value > 1e11 else value
+        return datetime.fromtimestamp(seconds, timezone.utc)
 
-
-def read_records():
-    path = os.path.expanduser("~/.t3/userdata/usage-antigravity-cache-v1.json")
-    if not os.path.exists(path):
+    text = str(value).strip().replace("Z", "+00:00").replace("z", "+00:00")
+    # fromisoformat before Python 3.11 only accepts 3 or 6 fractional digits.
+    text = _FRACTION.sub(lambda m: "." + (m.group(1) + "000000")[:6], text, count=1)
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
         return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment
 
-    with open(path, encoding="utf-8") as handle:
-        cache = json.load(handle)
 
-    seen = set()
-    records = []
-    for database in cache.get("databases", {}).values():
-        for row in database.get("c", []):
-            record_id = str(row[8])
-            if record_id in seen:
-                continue
-            seen.add(record_id)
-            uncached = float(row[3])
-            cached = float(row[4])
-            cache_write = float(row[5])
-            output = float(row[6])
-            reasoning = float(row[7])
-            records.append({
-                "t": float(row[0]),
-                "uncachedInput": uncached,
-                "cachedInput": cached,
-                "cacheWrite": cache_write,
-                "output": output,
-                "reasoning": reasoning,
-                "total": uncached + cached + cache_write + output,
-            })
-    return records
+def to_iso(moment):
+    return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def empty_sum():
-    return {
-        "tokens": 0,
-        "uncachedInput": 0,
-        "cachedInput": 0,
-        "cacheWrite": 0,
-        "output": 0,
-        "reasoning": 0,
-        "calls": 0,
-    }
+    return {"tokens": 0, "uncachedInput": 0, "cachedInput": 0, "cacheWrite": 0,
+            "output": 0, "reasoning": 0, "calls": 0}
 
 
-def sum_window(records, start, end):
-    result = empty_sum()
-    if records is None:
-        return result
-
-    start_ms = start.timestamp() * 1000
-    end_ms = end.timestamp() * 1000
-    for record in records:
-        if start_ms <= record["t"] < end_ms:
-            result["tokens"] += record["total"]
-            result["uncachedInput"] += record["uncachedInput"]
-            result["cachedInput"] += record["cachedInput"]
-            result["cacheWrite"] += record["cacheWrite"]
-            result["output"] += record["output"]
-            result["reasoning"] += record["reasoning"]
-            result["calls"] += 1
-
-    for key in ("tokens", "uncachedInput", "cachedInput", "cacheWrite", "output", "reasoning"):
-        result[key] = int(result[key])
-    return result
+def add_usage(total, uncached, cached, cache_write, output, reasoning):
+    total["uncachedInput"] += uncached
+    total["cachedInput"] += cached
+    total["cacheWrite"] += cache_write
+    total["output"] += output
+    total["reasoning"] += reasoning  # a subset of output, so not part of "tokens"
+    total["tokens"] += uncached + cached + cache_write + output
+    total["calls"] += 1
 
 
-def read_event_usage(start, end):
-    """Read T3's own provider-turn ledger, which is fresher than the usage cache."""
-    path = os.path.expanduser("~/.t3/userdata/statev2.sqlite")
-    if not os.path.exists(path):
-        return None
+def finish_sum(total):
+    for key in SUM_KEYS:
+        total[key] = int(round(total[key]))
+    return total
 
+
+def read_cache(userdata):
+    """Antigravity usage cache written by T3's Usage page. Fast, but only as fresh as the last scan."""
     try:
-        connection = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
-        rows = connection.execute(
-            "SELECT provider_turn_id, status, started_at, completed_at, payload_json "
-            "FROM orchestration_v2_projection_provider_turns"
-        ).fetchall()
-        connection.close()
-    except Exception:
+        cache = json.loads((userdata / "usage-antigravity-cache-v1.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(cache, dict) or cache.get("version") != 1:
+        return None  # unknown layout: do not guess at column meanings
+
+    seen = set()
+    records = []
+    for database in (cache.get("databases") or {}).values():
+        for row in (database or {}).get("c") or []:
+            try:
+                record_id = str(row[8])
+                moment = parse_time(row[0])
+                values = [float(row[index]) for index in (3, 4, 5, 6, 7)]
+            except (IndexError, TypeError, ValueError):
+                continue
+            if record_id in seen or moment is None:
+                continue
+            seen.add(record_id)
+            records.append((moment, *values))  # uncached, cached, cacheWrite, output, reasoning
+
+    newest = max((record[0] for record in records), default=None)
+    return {"records": records, "newest": newest}
+
+
+def read_ledger(userdata):
+    """T3's provider-turn ledger: written when each Antigravity turn ends, so it is fresher than the cache."""
+    path = userdata / "statev2.sqlite"
+    if not path.exists():
         return None
 
-    result = empty_sum()
-    seen = set()
-    for turn_id, status, started_at, completed_at, payload in rows:
-        if turn_id in seen or status != "completed":
-            continue
-        seen.add(turn_id)
-
+    query = (
+        "SELECT t.status, t.started_at, t.completed_at, t.payload_json "
+        "FROM orchestration_v2_projection_provider_turns t "
+        "JOIN orchestration_v2_projection_provider_threads p "
+        "ON p.provider_thread_id = t.provider_thread_id "
+        "WHERE p.driver = 'antigravity'"
+    )
+    try:
+        connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=3)
         try:
-            data = json.loads(payload)
-        except Exception:
+            rows = connection.execute(query).fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return None
+
+    turns = []
+    for status, started_at, completed_at, payload in rows:
+        # Failed and interrupted turns still spend quota, so keep them when usage was captured.
+        if status not in ("completed", "failed", "interrupted"):
+            continue
+        try:
+            usage = json.loads(payload).get("turnTokenUsage")
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if not isinstance(usage, dict) or usage.get("usageStatus") == "unavailable":
             continue
 
-        usage = data.get("turnTokenUsage")
-        if not isinstance(usage, dict):
+        started = parse_time(started_at)
+        finished = parse_time(completed_at) or started
+        if finished is None:
             continue
 
-        when = completed_at or started_at
-        if not when:
-            continue
-        moment = parse_time(when)
-        if moment is None or not (start <= moment < end):
-            continue
+        def number(key):
+            value = usage.get(key)
+            return float(value) if isinstance(value, (int, float)) else 0.0
 
-        models = usage.get("models") or [data.get("model") or ""]
-        if not any(str(model).startswith("gemini") for model in models):
-            continue
-
-        result["uncachedInput"] += usage.get("inputTokens", 0) or 0
-        result["cachedInput"] += usage.get("cachedInputTokens", 0) or 0
-        result["cacheWrite"] += usage.get("cacheCreationTokens", 0) or 0
-        result["output"] += usage.get("outputTokens", 0) or 0
-        result["reasoning"] += usage.get("reasoningTokens", 0) or 0
-        result["calls"] += 1
-
-    result["tokens"] = result["uncachedInput"] + result["cachedInput"] + result["cacheWrite"] + result["output"]
-    for key in ("tokens", "uncachedInput", "cachedInput", "cacheWrite", "output", "reasoning"):
-        result[key] = int(result[key])
-    return result
+        cached = number("cachedInputTokens")
+        # Unlike the cache, the ledger's inputTokens already includes cached tokens.
+        uncached = max(number("inputTokens") - cached, 0.0)
+        turns.append({
+            "started": started or finished,
+            "when": finished,
+            "values": (uncached, cached, number("cacheCreationTokens"),
+                       number("outputTokens"), number("reasoningTokens")),
+        })
+    return turns
 
 
-def main():
-    weekly_pool, five_hour_pool = read_config()
-    exe = find_agy()
-    if not exe:
-        fail("agy not found. Install Antigravity or enable the Antigravity provider in T3 Code.")
+def personal_usage(cache, turns, start, end):
+    """This PC's usage in [start, end): the cache, plus ledger turns the cache has not seen yet."""
+    total = empty_sum()
+    sources = []
+    cutoff = None
 
+    if cache is not None:
+        cutoff = cache["newest"]
+        for moment, *values in cache["records"]:
+            if start <= moment < end:
+                add_usage(total, *values)
+        sources.append("cache")
+
+    if turns is not None:
+        added = False
+        for turn in turns:
+            if not (start <= turn["when"] < end):
+                continue
+            # A turn that began before the cache's newest call is (mostly) already in the cache.
+            if cutoff is not None and turn["started"] <= cutoff:
+                continue
+            add_usage(total, *turn["values"])
+            added = True
+        if added:
+            sources.append("t3-events")
+
+    return finish_sum(total), "+".join(sources) or "none"
+
+
+def dig(data, *keys):
+    for key in keys:
+        if not isinstance(data, dict):
+            return None
+        data = data.get(key)
+    return data
+
+
+def run_agy(exe):
     try:
         proc = subprocess.run(
             [exe, "usage", "--json"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
         )
-    except Exception as error:
+    except subprocess.TimeoutExpired:
+        fail("agy usage timed out after 60 seconds.")
+    except OSError as error:
         fail("Could not run agy usage: %s" % error)
 
     if proc.returncode != 0:
@@ -204,46 +265,58 @@ def main():
     end = text.rfind("}")
     if start < 0 or end <= start:
         fail("agy usage did not return JSON. Sign in to Antigravity and try again.")
-
     try:
-        data = json.loads(text[start:end + 1])
-    except json.JSONDecodeError as error:
+        return json.loads(text[start:end + 1])
+    except ValueError as error:
         fail("Could not parse agy usage output: %s" % error)
 
-    records = read_records()
-    groups = []
 
-    for group in data.get("command", {}).get("data", {}).get("groups", []):
+def main():
+    weekly_pool, five_hour_pool = read_config()
+    exe = find_agy()
+    if not exe:
+        fail("agy not found. Install Antigravity or enable the Antigravity provider in T3 Code.")
+
+    data = run_agy(exe)
+    raw_groups = dig(data, "command", "data", "groups")
+    if not isinstance(raw_groups, list) or not raw_groups:
+        fail("agy usage returned no quota groups. Sign in to Antigravity and try again.")
+
+    userdata = userdata_dir()
+    cache = read_cache(userdata)
+    turns = read_ledger(userdata)
+
+    # Local token history only covers Gemini usage: attribute it to the Gemini group(s),
+    # or to the first group if none is named that way.
+    gemini = {i for i, g in enumerate(raw_groups) if "gemini" in str((g or {}).get("name", "")).lower()}
+    attributed = gemini or {0}
+
+    now = datetime.now(timezone.utc)
+    groups = []
+    for index, group in enumerate(raw_groups):
         windows = []
-        for bucket in group.get("buckets", []):
-            remaining = float(bucket.get("remaining_fraction", 0))
+        for bucket in (group or {}).get("buckets") or []:
+            five = bucket.get("window") == "5h"
+            try:
+                remaining = min(max(float(bucket.get("remaining_fraction", 0)), 0.0), 1.0)
+            except (TypeError, ValueError):
+                remaining = 0.0
             disabled = bool(bucket.get("disabled", False))
             reset = bucket.get("reset_time")
-            capacity = five_hour_pool if bucket.get("window") == "5h" else weekly_pool
+            capacity = five_hour_pool if five else weekly_pool
 
-            personal = empty_sum()
-            personal_share = 0.0
+            personal = finish_sum(empty_sum())
             personal_source = "none"
-            window_start = None
-            window_end = None
+            personal_share = 0.0
+            window_start = window_end = None
 
             if not disabled:
-                window_end_dt = parse_time(reset) or datetime.now(timezone.utc)
-                window_start_dt = window_end_dt - (timedelta(hours=5) if bucket.get("window") == "5h" else timedelta(days=7))
-                window_start = window_start_dt.isoformat().replace("+00:00", "Z")
-                window_end = window_end_dt.isoformat().replace("+00:00", "Z")
-
-                cache_personal = sum_window(records, window_start_dt, window_end_dt)
-                event_personal = read_event_usage(window_start_dt, window_end_dt)
-                if event_personal is not None and event_personal["tokens"] > cache_personal["tokens"]:
-                    personal = event_personal
-                    personal_source = "t3-events"
-                else:
-                    personal = cache_personal
-                    personal_source = "cache"
-
-                if capacity > 0:
-                    personal_share = round(personal["tokens"] / capacity, 6)
+                end = parse_time(reset) or now
+                start = end - (timedelta(hours=5) if five else timedelta(days=7))
+                window_start, window_end = to_iso(start), to_iso(end)
+                if index in attributed:
+                    personal, personal_source = personal_usage(cache, turns, start, end)
+                    personal_share = round(personal["tokens"] / capacity, 6) if capacity > 0 else 0.0
 
             windows.append({
                 "window": bucket.get("window", ""),
@@ -258,15 +331,15 @@ def main():
                 "personalSource": personal_source,
                 "personal": personal,
             })
-        groups.append({"name": group.get("name", ""), "windows": windows})
+        groups.append({"name": (group or {}).get("name", ""), "windows": windows})
 
     print(json.dumps({
-        "checkedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "checkedAt": to_iso(now),
         "weeklyPoolTokens": weekly_pool,
         "fiveHourPoolTokens": five_hour_pool,
-        "usageSource": len(records) if records is not None else 0,
+        "usageSource": len(cache["records"]) if cache is not None else 0,
         "groups": groups,
-    }, ensure_ascii=False))
+    }))
 
 
 if __name__ == "__main__":

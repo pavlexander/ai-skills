@@ -2,16 +2,22 @@ $ErrorActionPreference = 'Stop'
 
 # Prefer the Python reader when it is available: it can read T3's fresh
 # provider-turn ledger instead of waiting for the usage cache to refresh.
-$python = Get-Command python.exe -ErrorAction SilentlyContinue
-if (-not $python) { $python = Get-Command python -ErrorAction SilentlyContinue }
 $quotaPy = Join-Path $PSScriptRoot 'quota.py'
-if ($python -and (Test-Path -LiteralPath $quotaPy)) {
-  $pythonOutput = & $python.Source $quotaPy 2>$null
-  if ($LASTEXITCODE -eq 0 -and $pythonOutput) {
-    $pythonOutput
-    exit 0
+if (Test-Path -LiteralPath $quotaPy) {
+  foreach ($candidate in 'python.exe', 'python3.exe', 'py.exe') {
+    $python = Get-Command $candidate -ErrorAction SilentlyContinue
+    if (-not $python) { continue }
+    # The Microsoft Store "python.exe" stub exits non-zero, so it falls through to the next candidate.
+    $pythonOutput = & $python.Source $quotaPy 2>$null
+    if ($LASTEXITCODE -eq 0 -and $pythonOutput) {
+      $pythonOutput
+      exit 0
+    }
   }
 }
+
+# Fallback without Python: reads only the usage cache, which is as fresh as the last scan
+# (open T3's Usage page to refresh it). Python also reads T3's live provider-turn ledger.
 
 $configPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'config.json'
 $WeeklyPoolTokens = 1536000000
@@ -63,7 +69,12 @@ function Read-UsageRecords {
   $path = Join-Path $env:USERPROFILE '.t3\userdata\usage-antigravity-cache-v1.json'
   if (-not (Test-Path $path)) { return $null }
 
-  $json = Get-Content $path -Raw | ConvertFrom-Json
+  try {
+    $json = Get-Content $path -Raw | ConvertFrom-Json
+  } catch {
+    return $null
+  }
+  if ($json.version -ne 1) { return $null }
   $seen = @{}
   $records = New-Object System.Collections.Generic.List[object]
 
@@ -74,19 +85,19 @@ function Read-UsageRecords {
       $id = [string]$row[8]
       if ($seen.ContainsKey($id)) { continue }
       $seen[$id] = $true
-      $input = [double]$row[3]
+      $uncached = [double]$row[3]
       $cached = [double]$row[4]
       $cacheWrite = [double]$row[5]
       $output = [double]$row[6]
       $reasoning = [double]$row[7]
       $records.Add([pscustomobject]@{
         t          = [double]$row[0]
-        input      = $input
+        input      = $uncached
         cached     = $cached
         cacheWrite = $cacheWrite
         output     = $output
         reasoning  = $reasoning
-        total      = $input + $cached + $cacheWrite + $output
+        total      = $uncached + $cached + $cacheWrite + $output
       })
     }
   }
@@ -151,11 +162,28 @@ $data = $text.Substring($startIndex, $endIndex - $startIndex + 1) | ConvertFrom-
 $records = Read-UsageRecords
 $groups = @()
 
-foreach ($group in $data.command.data.groups) {
+$groupList = @($data.command.data.groups)
+if ($groupList.Count -eq 0) {
+  [pscustomobject]@{
+    error = 'agy usage returned no quota groups. Sign in to Antigravity and try again.'
+  } | ConvertTo-Json -Depth 4
+  exit 1
+}
+
+# Local token history only covers Gemini usage: attribute it to the Gemini group(s),
+# or to the first group if none is named that way.
+$attributed = @()
+for ($i = 0; $i -lt $groupList.Count; $i++) {
+  if ([string]$groupList[$i].name -match '(?i)gemini') { $attributed += $i }
+}
+if ($attributed.Count -eq 0) { $attributed = @(0) }
+
+for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
+  $group = $groupList[$groupIndex]
   $windows = @()
 
   foreach ($bucket in $group.buckets) {
-    $remaining = [double]$bucket.remaining_fraction
+    $remaining = [math]::Min([math]::Max([double]$bucket.remaining_fraction, 0.0), 1.0)
     $disabled = [bool]($bucket.disabled -eq $true)
     $reset = $null
     if ($bucket.reset_time) {
@@ -180,6 +208,7 @@ foreach ($group in $data.command.data.groups) {
       reasoning     = 0.0
       calls         = 0
     }
+    $personalSource = 'none'
     $windowStart = $null
     $windowEnd = $null
 
@@ -193,9 +222,12 @@ foreach ($group in $data.command.data.groups) {
       }
       $windowStart = $start.ToString('yyyy-MM-ddTHH:mm:ssZ')
       $windowEnd = $end.ToString('yyyy-MM-ddTHH:mm:ssZ')
-      $personal = Sum-Window $records (To-Ms $start) (To-Ms $end)
-      if ($capacity -gt 0) {
-        $personalShare = [math]::Round($personal.tokens / $capacity, 6)
+      if ($attributed -contains $groupIndex) {
+        $personal = Sum-Window $records (To-Ms $start) (To-Ms $end)
+        $personalSource = 'cache'
+        if ($capacity -gt 0) {
+          $personalShare = [math]::Round($personal.tokens / $capacity, 6)
+        }
       }
     }
 
@@ -209,6 +241,7 @@ foreach ($group in $data.command.data.groups) {
       windowEnd     = $windowEnd
       poolTokens    = $capacity
       personalShare = $personalShare
+      personalSource = $personalSource
       personal      = [pscustomobject]@{
         tokens        = [long]$personal.tokens
         uncachedInput = [long]$personal.uncachedInput
@@ -231,6 +264,6 @@ foreach ($group in $data.command.data.groups) {
   checkedAt          = (Get-Date).ToUniversalTime().ToString('o')
   weeklyPoolTokens   = $WeeklyPoolTokens
   fiveHourPoolTokens = $FiveHourPoolTokens
-  usageSource        = $records.Count
+  usageSource        = if ($null -ne $records) { $records.Count } else { 0 }
   groups             = $groups
 } | ConvertTo-Json -Depth 7

@@ -39,7 +39,9 @@ chmod +x install.sh
 Both installers copy the skill into `~/.agents/skills` as `ag-usage` by default. If the target already exists:
 
 - Identical files are detected and left alone.
-- Different files prompt before replacing.
+- Different files prompt before replacing (without a terminal, they ask you to re-run with `-Force` / `--force`).
+- Your `config.json` (pool calibration) is always kept, and is ignored when comparing.
+- The new copy is built beside the old one and swapped in, so a failed install never leaves you without the skill.
 
 ### Options
 
@@ -48,7 +50,7 @@ Both installers copy the skill into `~/.agents/skills` as `ag-usage` by default.
 | `-All` | `--all` | Also install into `~/.claude/skills` and `~/.gemini/config/skills` |
 | `-Force` | `--force` | Replace without prompting |
 | `-Name antigravity-usage` | `--name antigravity-usage` | Install under the descriptive alias |
-| `-SkillsDir PATH` | `--skills-dir PATH` | Use a custom skills root |
+| `-SkillsDir PATH` | `--skills-dir PATH` (or `AI_SKILLS_DIR`) | Use a custom skills root |
 
 Examples:
 
@@ -75,3 +77,9 @@ Examples:
 - Windows uses `scripts/quota.ps1`; macOS and Linux use `scripts/quota.py`.
 
 The skill reads quota and local token counts on your machine. It does not send prompts, files or tokens anywhere.
+
+## Development
+
+```bash
+python -m unittest discover -s tests
+```

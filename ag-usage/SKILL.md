@@ -9,20 +9,20 @@ Render one card with two rows: 5-hour first, weekly second. The pale part of eac
 
 ## Read the quota
 
-Run the script from this skill's directory.
+Run the script by its absolute path: the `scripts` folder inside the folder that contains this `SKILL.md`. Your working directory is usually the project, not the skill, so do not use a relative path.
 
-- Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/quota.ps1`
-- macOS or Linux: `python3 scripts/quota.py`
+- Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File "<skill folder>\scripts\quota.ps1"`
+- macOS or Linux: `python3 "<skill folder>/scripts/quota.py"`
 
 The script prints JSON. If it prints an `error`, report that error instead of drawing.
 
-Each window has a `personalSource`. `t3-events` comes from T3's fresh local provider-turn ledger. `cache` comes from the older Antigravity usage cache; if a cache number looks stale, open T3's Usage page once and rerun.
+Each window has a `personalSource`, which says where your own numbers came from: `cache` (T3's Antigravity usage cache), `t3-events` (T3's live provider-turn ledger), `cache+t3-events` (the cache plus turns newer than its last scan), or `none`. The script merges them, so no refresh is needed. Without Python on Windows only the cache is read; open T3's Usage page once to refresh it.
 
 ## Pick the values
 
-- Use the group named `Gemini Models`. If it is absent, use the first group.
+- Use the group named `Gemini Models`. If it is absent, use the first group. Only that group carries your own usage.
 - `five` is the window with `"window": "5h"`. `weekly` is the window with `"window": "weekly"`.
-- If a window is missing, use 0 for its values.
+- If `weekly` is missing, use 0 for its values. If `five` is missing, leave the 5-hour block out of the card.
 - Pool percent: `round(used * 100, 1)`.
 - Your percent: `round(personalShare * 100, 1)`.
 - Your fill width: `round(min(personalShare, used, 1) * 100, 1)`.
@@ -44,7 +44,7 @@ Use the tone for the strong fill, percentage text, dot, and pill. The pool tint 
 
 ## Reset label
 
-Format `weekly.resetsAt` in the user's local time. If it is today, use `Resets today HH:MM`. If tomorrow, `Resets tomorrow HH:MM`. Otherwise, `Resets <weekday> HH:MM`. Use 24-hour time.
+Format `weekly.resetsAt` in the user's local time. If it is today, use `Resets today HH:MM`. If tomorrow, `Resets tomorrow HH:MM`. Otherwise, `Resets <weekday> HH:MM`. Use 24-hour time. If `resetsAt` is null, leave the label empty.
 
 ## Build the card
 

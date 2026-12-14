@@ -16,6 +16,15 @@ Total tokens are `uncached input + cached input + cache write + output`.
 
 Reasoning is a subset of output, so it is shown separately and not added to the total. This matches the number T3 uses.
 
+## Where your numbers come from
+
+Two local sources are merged, so the card is current without opening T3's Usage page:
+
+- **Usage cache** (`usage-antigravity-cache-v1.json`): per-call records, as fresh as T3's last scan.
+- **Provider-turn ledger** (`statev2.sqlite`): written when each Antigravity turn ends. Turns that started after the cache's newest call are added on top. Failed and interrupted turns count when they recorded usage. The ledger's input figure already includes cached tokens, so the script subtracts them to avoid counting them twice.
+
+Only the Gemini quota group gets your own usage; other groups show the shared pool only. `T3CODE_HOME` is honoured if T3 Code's data folder is not `~/.t3`. When a merged window mixes the two sources, `calls` counts cache calls plus ledger turns.
+
 ## Calibration
 
 The pool size is in `config.json`:
@@ -35,7 +44,7 @@ The 5-hour pool defaults to one week's even pace: `weeklyPoolTokens * 5 / 168`.
 
 - T3 Code with the Antigravity provider signed in. The skill reads quota with `agy usage --json`.
 - Windows uses `scripts/quota.ps1`; macOS and Linux use `scripts/quota.py`.
-- When Python is installed, Windows uses `quota.py` too, so it can read T3's fresh provider-turn ledger. Without Python it falls back to the usage cache; open T3's Usage page once to refresh that cache.
+- When Python 3 is installed, Windows uses `quota.py` too, so it can read T3's fresh provider-turn ledger. Without Python it falls back to the usage cache; open T3's Usage page once to refresh that cache.
 
 ## Install
 
