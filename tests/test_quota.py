@@ -186,5 +186,53 @@ class Main(unittest.TestCase):
         self.assertEqual(claude["windows"][0]["remaining"], 1.0)  # clamped
 
 
+class RunAgy(unittest.TestCase):
+    def test_strips_ssh_upfront_in_antigravity_shell(self):
+        seen_envs = []
+
+        def fake_run(cmd, **kwargs):
+            seen_envs.append(kwargs.get("env"))
+            return mock.Mock(returncode=0, stdout='{"command":{"data":{"groups":[]}}}', stderr="")
+
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1", "SSH_CONNECTION": "127.0.0.1 0 127.0.0.1 0"}, clear=False), \
+                mock.patch("subprocess.run", side_effect=fake_run):
+            result = quota.run_agy("agy")
+        self.assertEqual(result, {"command": {"data": {"groups": []}}})
+        self.assertEqual(len(seen_envs), 1)
+        self.assertIsNotNone(seen_envs[0])
+        self.assertNotIn("SSH_CONNECTION", seen_envs[0])
+
+    def test_retries_without_ssh_on_non_antigravity_failure(self):
+        seen_envs = []
+
+        def fake_run(cmd, **kwargs):
+            seen_envs.append(kwargs.get("env"))
+            if len(seen_envs) == 1:
+                return mock.Mock(returncode=1, stdout="", stderr="Error: Please sign in")
+            return mock.Mock(returncode=0, stdout='{"ok": true}', stderr="")
+
+        env = {k: v for k, v in os.environ.items() if k != "ANTIGRAVITY_AGENT"}
+        env["SSH_CONNECTION"] = "203.0.113.5 51234 10.0.0.2 22"
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("subprocess.run", side_effect=fake_run):
+            result = quota.run_agy("agy")
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(len(seen_envs), 2)
+        self.assertIsNone(seen_envs[0])  # first call inherited env
+        self.assertNotIn("SSH_CONNECTION", seen_envs[1])  # retry stripped SSH
+
+    def test_error_includes_stderr_detail(self):
+        out = io.StringIO()
+        env = {k: v for k, v in os.environ.items() if k not in quota.SSH_ENV_VARS}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("subprocess.run", return_value=mock.Mock(returncode=1, stdout="", stderr="Please sign in\nmore")), \
+                contextlib.redirect_stdout(out), \
+                self.assertRaises(SystemExit) as ctx:
+            quota.run_agy("agy")
+        self.assertEqual(ctx.exception.code, 1)
+        payload = json.loads(out.getvalue())
+        self.assertIn("Please sign in", payload["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

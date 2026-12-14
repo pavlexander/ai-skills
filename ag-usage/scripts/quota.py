@@ -12,6 +12,7 @@ from pathlib import Path
 
 DEFAULT_WEEKLY_POOL_TOKENS = 1_536_000_000
 SUM_KEYS = ("tokens", "uncachedInput", "cachedInput", "cacheWrite", "output", "reasoning")
+SSH_ENV_VARS = ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
 
 
 def fail(message):
@@ -242,23 +243,45 @@ def dig(data, *keys):
     return data
 
 
-def run_agy(exe):
+def _is_antigravity_shell(env):
+    """Antigravity agent subshells set a dummy loopback SSH_CONNECTION that makes `agy usage` think it is remote."""
+    if env.get("ANTIGRAVITY_AGENT"):
+        return True
+    ssh_conn = str(env.get("SSH_CONNECTION") or "").strip()
+    return ssh_conn.startswith("127.0.0.1 0 ") or ssh_conn.startswith("::1 0 ")
+
+
+def _run_agy_once(exe, strip_ssh=False):
+    env = None
+    if strip_ssh:
+        env = {k: v for k, v in os.environ.items() if k not in SSH_ENV_VARS}
     try:
-        proc = subprocess.run(
+        return subprocess.run(
             [exe, "usage", "--json"],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=60,
+            env=env,
         )
     except subprocess.TimeoutExpired:
         fail("agy usage timed out after 60 seconds.")
     except OSError as error:
         fail("Could not run agy usage: %s" % error)
 
+
+def run_agy(exe):
+    has_ssh = any(key in os.environ for key in SSH_ENV_VARS)
+    strip_first = has_ssh and _is_antigravity_shell(os.environ)
+    proc = _run_agy_once(exe, strip_ssh=strip_first)
+    if proc.returncode != 0 and has_ssh and not strip_first:
+        proc = _run_agy_once(exe, strip_ssh=True)
+
     if proc.returncode != 0:
-        fail("agy usage exited with code %s" % proc.returncode)
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        suffix = (": " + detail[0]) if detail else ""
+        fail("agy usage exited with code %s%s" % (proc.returncode, suffix))
 
     text = proc.stdout
     start = text.find("{")

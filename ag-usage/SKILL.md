@@ -18,7 +18,7 @@ Resolve `<skill folder>` to the absolute path of the folder containing this `SKI
 ```powershell
 $s = '<skill folder>'
 $json = (& powershell -NoProfile -ExecutionPolicy Bypass -File "$s\scripts\quota.ps1") -join "`n"
-if ($LASTEXITCODE -ne 0 -or -not $json.Trim() -or $json -match '"error"\s*:') { $json; exit 1 }
+if ($LASTEXITCODE -ne 0 -or -not $json.Trim() -or $json -match '^\s*\{\s*"error"\s*:') { $json; exit 1 }
 $out = Join-Path ([System.IO.Path]::GetTempPath()) 'ag-usage-card.html'
 $tpl = [System.IO.File]::ReadAllText("$s\widget.html", [System.Text.Encoding]::UTF8)
 $safe = $json.Replace('</', '<\/')

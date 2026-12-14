@@ -7,17 +7,42 @@ if (Test-Path -LiteralPath $quotaPy) {
   foreach ($candidate in 'python.exe', 'python3.exe', 'py.exe') {
     $python = Get-Command $candidate -ErrorAction SilentlyContinue
     if (-not $python) { continue }
-    # The Microsoft Store "python.exe" stub exits non-zero, so it falls through to the next candidate.
-    $pythonOutput = & $python.Source $quotaPy 2>$null
-    if ($LASTEXITCODE -eq 0 -and $pythonOutput) {
+    # Temporarily relax ErrorActionPreference so native stderr (e.g. Microsoft Store stub)
+    # does not raise a terminating NativeCommandError in Windows PowerShell 5.1.
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      $pythonRaw = & $python.Source $quotaPy 2>$null
+      $pyExit = $LASTEXITCODE
+    } finally {
+      $ErrorActionPreference = $prevEap
+    }
+    $pythonOutput = ($pythonRaw -join "`n").Trim()
+    if ($pyExit -eq 0 -and $pythonOutput) {
       $pythonOutput
       exit 0
+    }
+    # If real Python ran quota.py and returned a structured JSON error, surface it directly.
+    if ($pythonOutput -match '^\s*\{\s*"error"\s*:') {
+      $pythonOutput
+      exit 1
     }
   }
 }
 
 # Fallback without Python: reads only the usage cache, which is as fresh as the last scan
 # (open T3's Usage page to refresh it). Python also reads T3's live provider-turn ledger.
+
+function Get-T3Home {
+  if ($env:T3CODE_HOME) {
+    $h = $env:T3CODE_HOME
+    if ($h -eq '~' -or $h -match '^~[\\/]') {
+      return Join-Path $env:USERPROFILE $h.Substring(1).TrimStart([char[]]@('\', '/'))
+    }
+    return $h
+  }
+  return Join-Path $env:USERPROFILE '.t3'
+}
 
 $configPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'config.json'
 $WeeklyPoolTokens = 1536000000
@@ -37,7 +62,7 @@ function Find-Agy {
   if ($cmd) { return $cmd.Source }
 
   $roots = @(
-    (Join-Path $env:USERPROFILE '.t3\tools\antigravity-acp'),
+    (Join-Path (Get-T3Home) 'tools\antigravity-acp'),
     (Join-Path $env:LOCALAPPDATA 'Programs\antigravity')
   )
 
@@ -66,7 +91,7 @@ function To-Ms([datetime]$value) {
 }
 
 function Read-UsageRecords {
-  $path = Join-Path $env:USERPROFILE '.t3\userdata\usage-antigravity-cache-v1.json'
+  $path = Join-Path (Get-T3Home) 'userdata\usage-antigravity-cache-v1.json'
   if (-not (Test-Path $path)) { return $null }
 
   try {
@@ -140,15 +165,51 @@ if (-not $exe) {
   exit 1
 }
 
-$raw = & $exe usage --json 2>$null
-if ($LASTEXITCODE -ne 0) {
+function Invoke-AgyOnce([string]$ExePath, [bool]$StripSsh) {
+  $saved = @{}
+  $sshKeys = @('SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY')
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    if ($StripSsh) {
+      foreach ($k in $sshKeys) {
+        $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
+        [Environment]::SetEnvironmentVariable($k, $null, 'Process')
+      }
+    }
+    $out = & $ExePath usage --json 2>&1
+    $code = $LASTEXITCODE
+  } finally {
+    if ($StripSsh) {
+      foreach ($k in $sshKeys) {
+        [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process')
+      }
+    }
+    $ErrorActionPreference = $prevEap
+  }
+  $stdout = ($out | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n"
+  $stderr = ($out | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n"
+  return [pscustomobject]@{ ExitCode = $code; StdOut = $stdout; StdErr = $stderr }
+}
+
+$hasSsh = [bool]($env:SSH_CONNECTION -or $env:SSH_CLIENT -or $env:SSH_TTY)
+$isAgShell = [bool]($env:ANTIGRAVITY_AGENT -or ($env:SSH_CONNECTION -and ($env:SSH_CONNECTION.Trim().StartsWith('127.0.0.1 0 ') -or $env:SSH_CONNECTION.Trim().StartsWith('::1 0 '))))
+$stripFirst = $hasSsh -and $isAgShell
+$res = Invoke-AgyOnce $exe $stripFirst
+if ($res.ExitCode -ne 0 -and $hasSsh -and -not $stripFirst) {
+  $res = Invoke-AgyOnce $exe $true
+}
+if ($res.ExitCode -ne 0) {
+  $detail = (($res.StdErr, $res.StdOut) | Where-Object { $_ -and $_.Trim() } | Select-Object -First 1)
+  $firstLine = if ($detail) { ($detail.Trim() -split "`r?`n")[0] } else { '' }
+  $suffix = if ($firstLine) { ": $firstLine" } else { '' }
   [pscustomobject]@{
-    error = "agy usage exited with code $LASTEXITCODE"
+    error = "agy usage exited with code $($res.ExitCode)$suffix"
   } | ConvertTo-Json -Depth 4
   exit 1
 }
 
-$text = ($raw -join "`n")
+$text = $res.StdOut
 $startIndex = $text.IndexOf('{')
 $endIndex = $text.LastIndexOf('}')
 if ($startIndex -lt 0 -or $endIndex -le $startIndex) {
