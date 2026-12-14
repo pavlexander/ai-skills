@@ -14,7 +14,7 @@ Interactive controls run client-side in `widget.html` directly from the raw JSON
 - **Group switcher** (`Gemini` / `Claude & GPT`) when multiple quota groups are present.
 - **Scale toggle** (`Pool` vs `My 50%` allowance view).
 - **Collapsible token breakdown** showing input, cached reads, cache hit rate, output, reasoning, calls, and data source.
-- **Copy button** to share a compact weekly summary with your teammate.
+- **Copy & PNG buttons** to copy either a compact text summary or a crisp 2× Retina PNG screenshot of the card straight to your clipboard (with an inline save/copy fallback if an iframe blocks image clipboard writes).
 - **Live countdown** formatted in your local timezone.
 
 ## Calculation

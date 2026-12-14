@@ -348,6 +348,29 @@
     color: var(--tone-high);
   }
 
+  .shot-fallback {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--line);
+  }
+  .shot-fallback-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+    font-size: 11px;
+    color: var(--sub);
+  }
+  .shot-preview-img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: calc(var(--rad) - 2px);
+    border: 1px solid var(--line);
+  }
+
   @media (max-width: 500px) {
     .token-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
@@ -388,7 +411,8 @@
   const state = {
     group: defaultGroupIndex,
     scale: "pool",
-    details: false
+    details: false,
+    shotPreview: null
   };
 
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -580,6 +604,462 @@
   }
 
   const COPY_ICON = `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1.5 1.5 0 0 0-1.5-1.5h-5.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"/></svg>`;
+  const CAMERA_ICON = `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2.2 5.2A1.5 1.5 0 0 1 3.7 3.7h1.4l.9-1.4h4l.9 1.4h1.4a1.5 1.5 0 0 1 1.5 1.5v6.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V5.2Z"/><circle cx="8" cy="8.4" r="2.3"/></svg>`;
+
+  function resolveThemeColors() {
+    const probe = document.createElement("span");
+    probe.style.position = "absolute";
+    probe.style.visibility = "hidden";
+    probe.style.pointerEvents = "none";
+    app.appendChild(probe);
+
+    const resolveBg = (expr, fallback) => {
+      probe.style.backgroundColor = "";
+      probe.style.backgroundColor = expr;
+      const val = getComputedStyle(probe).backgroundColor;
+      return val && val !== "rgba(0, 0, 0, 0)" && val !== "transparent" ? val : fallback;
+    };
+
+    const cardCs = getComputedStyle(app);
+    const bodyCs = getComputedStyle(document.body);
+    const ink = cardCs.color || "#18181b";
+    let surface = cardCs.backgroundColor;
+    if (!surface || surface === "rgba(0, 0, 0, 0)" || surface === "transparent") {
+      // Fallback opaque card surface based on text brightness
+      const m = ink.match(/[\d.]+/g);
+      const isDark = m && ((+m[0] * 0.299 + +m[1] * 0.587 + +m[2] * 0.114) > 140);
+      surface = isDark ? "#18181b" : "#ffffff";
+    }
+
+    const theme = {
+      surface,
+      ink,
+      sub: resolveBg("var(--sub)", "#71717a"),
+      line: cardCs.borderTopColor || resolveBg("var(--line)", "#e4e4e7"),
+      track: resolveBg("var(--track)", "rgba(128,128,128,0.12)"),
+      otherFill: resolveBg("var(--other-fill)", "rgba(128,128,128,0.25)"),
+      otherStripe: resolveBg("var(--other-stripe)", "rgba(128,128,128,0.12)"),
+      halfLine: resolveBg("var(--half-line)", "rgba(128,128,128,0.6)"),
+      pacePin: resolveBg("var(--pace-pin)", "rgba(128,128,128,0.75)"),
+      toneSafe: resolveBg("var(--tone-safe)", "#5f9a7d"),
+      toneWarn: resolveBg("var(--tone-warn)", "#c79344"),
+      toneHigh: resolveBg("var(--tone-high)", "#bf6b5e"),
+      toneColor(varName) {
+        if (varName === "var(--tone-safe)") return this.toneSafe;
+        if (varName === "var(--tone-warn)") return this.toneWarn;
+        if (varName === "var(--tone-high)") return this.toneHigh;
+        return this.sub;
+      },
+      toneSoft(varName) {
+        return resolveBg(`color-mix(in srgb, ${varName} 15%, transparent)`, "rgba(128,128,128,0.15)");
+      },
+      fontSans: bodyCs.fontFamily || "system-ui, -apple-system, sans-serif",
+      fontMono: getComputedStyle(document.documentElement).getPropertyValue("--mono").trim() || "ui-monospace, monospace",
+      radius: clamp(parseFloat(cardCs.borderTopLeftRadius) || 12, 8, 18)
+    };
+
+    app.removeChild(probe);
+    return theme;
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function makeHatchPattern(ctx, fillCol, stripeCol) {
+    const tile = document.createElement("canvas");
+    const sz = 12;
+    tile.width = sz;
+    tile.height = sz;
+    const t = tile.getContext("2d");
+    t.fillStyle = stripeCol;
+    t.fillRect(0, 0, sz, sz);
+    t.strokeStyle = fillCol;
+    t.lineWidth = 4;
+    t.beginPath();
+    t.moveTo(-4, 4); t.lineTo(4, -4);
+    t.moveTo(0, sz); t.lineTo(sz, 0);
+    t.moveTo(sz - 4, sz + 4); t.lineTo(sz + 4, sz - 4);
+    t.stroke();
+    return ctx.createPattern(tile, "repeat");
+  }
+
+  function drawPill(ctx, x, y, text, bg, fg, font, alignRight) {
+    ctx.font = font;
+    const tw = ctx.measureText(text).width;
+    const pw = tw + 16;
+    const ph = 20;
+    const px = alignRight ? x - pw : x;
+    roundRectPath(ctx, px, y, pw, ph, ph / 2);
+    ctx.fillStyle = bg;
+    ctx.fill();
+    ctx.fillStyle = fg;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.fillText(text, px + 8, y + ph / 2 + 0.5);
+    return pw;
+  }
+
+  function renderCardCanvas(snap) {
+    const { grp, wk, f, isHalf, detailsOpen } = snap;
+    const t = resolveThemeColors();
+    const dpr = 2;
+    const W = 680;
+    const pad = 18;
+    const innerW = W - pad * 2;
+
+    // Calculate exact dynamic height
+    let H = pad + 44 + 14; // header + divider gap
+    if (f) H += (f.disabled ? 50 : 66) + 16;
+    H += 72; // weekly row
+    H += 14 + 30; // footer top rule + summary row
+    if (wk.hasPersonal && detailsOpen) H += 64;
+    H += pad;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+
+    // Card background + border
+    roundRectPath(ctx, 0.5, 0.5, W - 1, H - 1, t.radius);
+    ctx.fillStyle = t.surface;
+    ctx.fill();
+    ctx.strokeStyle = t.line;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const hatch = makeHatchPattern(ctx, t.otherFill, t.otherStripe);
+
+    // Header
+    let y = pad;
+    ctx.font = `650 14.5px ${t.fontSans}`;
+    ctx.fillStyle = t.ink;
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left";
+    ctx.fillText("Antigravity usage", pad, y);
+
+    if (wk.resetLabel) {
+      ctx.font = `450 11.5px ${t.fontSans}`;
+      ctx.fillStyle = t.sub;
+      ctx.fillText(wk.resetLabel, pad, y + 20);
+    }
+
+    // Subtle right badge indicating active group & scale (instead of interactive buttons)
+    const modeBadge = shortGroupName(grp.name) + (wk.hasPersonal ? (isHalf ? " · My 50%" : " · Pool") : " · Pool");
+    drawPill(ctx, W - pad, y + 4, modeBadge, t.track, t.sub, `550 11px ${t.fontSans}`, true);
+
+    y += 42;
+    ctx.strokeStyle = t.line;
+    ctx.beginPath();
+    ctx.moveTo(pad, y + 0.5);
+    ctx.lineTo(W - pad, y + 0.5);
+    ctx.stroke();
+    y += 14;
+
+    function drawRow(w, title, isHero) {
+      if (!w) return;
+      if (w.disabled) {
+        ctx.font = `620 12.5px ${t.fontSans}`;
+        ctx.fillStyle = t.ink;
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "left";
+        ctx.fillText(title, pad, y + 10);
+        const tw = ctx.measureText(title).width;
+        drawPill(ctx, pad + tw + 8, y, "Paused", t.track, t.sub, `550 11px ${t.fontSans}`, false);
+
+        ctx.font = `450 11.5px ${t.fontSans}`;
+        ctx.fillStyle = t.sub;
+        ctx.textAlign = "right";
+        ctx.fillText("Waiting for weekly reset", W - pad, y + 10);
+
+        const barY = y + 28;
+        const barH = 8;
+        roundRectPath(ctx, pad, barY, innerW, barH, barH / 2);
+        ctx.fillStyle = t.track;
+        ctx.fill();
+        ctx.fillStyle = t.halfLine;
+        roundRectPath(ctx, pad + innerW / 2 - 1, barY - 3, 2, barH + 6, 1);
+        ctx.fill();
+
+        y += 50 + 16;
+        return;
+      }
+
+      const toneCol = t.toneColor(w.tone);
+      const toneSoft = t.toneSoft(w.tone);
+      const barH = isHero ? 15 : 11;
+
+      // Left header
+      ctx.font = `620 12.5px ${t.fontSans}`;
+      ctx.fillStyle = t.ink;
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "left";
+      ctx.fillText(title, pad, y + 10);
+      const titleW = ctx.measureText(title).width;
+
+      if (!isHero && w.countdown) {
+        ctx.font = `450 11.5px ${t.fontSans}`;
+        ctx.fillStyle = t.sub;
+        ctx.fillText(`· resets in ${w.countdown}`, pad + titleW + 7, y + 10);
+      } else if (isHero && w.paceText) {
+        drawPill(ctx, pad + titleW + 8, y, w.paceText, t.track, t.sub, `550 11px ${t.fontSans}`, false);
+      }
+
+      // Right header stat
+      const leftStr = `${fmtPct(w.left)} left`;
+      const sepStr = "  ·  ";
+      const shareStr = w.hasPersonal
+        ? (isHalf ? `${fmtPct(w.share * 2)} of half` : `${fmtPct(w.share)} yours`)
+        : `${fmtPct(w.used)} used`;
+
+      ctx.textAlign = "right";
+      ctx.font = `700 13px ${t.fontSans}`;
+      ctx.fillStyle = t.ink;
+      ctx.fillText(leftStr, W - pad, y + 10);
+      const leftW = ctx.measureText(leftStr).width;
+
+      ctx.font = `500 12px ${t.fontSans}`;
+      ctx.fillStyle = t.sub;
+      ctx.fillText(sepStr, W - pad - leftW, y + 10);
+      const sepW = ctx.measureText(sepStr).width;
+
+      ctx.font = `${w.hasPersonal ? "700" : "500"} 12px ${t.fontSans}`;
+      ctx.fillStyle = w.hasPersonal ? toneCol : t.sub;
+      ctx.fillText(shareStr, W - pad - leftW - sepW, y + 10);
+
+      // Bar
+      const barY = y + 27;
+      const youFrac = isHalf ? clamp(w.share / 0.5, 0, 1) : w.youBar;
+      const otherFrac = isHalf ? 0 : w.otherBar;
+      let youPx = youFrac * innerW;
+      if (youPx > 0 && youPx < 4.5) youPx = 4.5;
+      const otherPx = Math.min(otherFrac * innerW, Math.max(0, innerW - youPx));
+
+      // Pace downward triangle
+      if (!isHalf && w.elapsedFrac != null) {
+        const px = pad + w.elapsedFrac * innerW;
+        ctx.fillStyle = t.pacePin;
+        ctx.beginPath();
+        ctx.moveTo(px - 4, barY - 6);
+        ctx.lineTo(px + 4, barY - 6);
+        ctx.lineTo(px, barY - 1);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.save();
+      roundRectPath(ctx, pad, barY, innerW, barH, barH / 2);
+      ctx.fillStyle = t.track;
+      ctx.fill();
+      ctx.clip();
+
+      if (youPx > 0) {
+        ctx.fillStyle = toneCol;
+        ctx.fillRect(pad, barY, youPx, barH);
+      }
+      if (otherPx > 0) {
+        ctx.fillStyle = hatch || t.otherFill;
+        ctx.fillRect(pad + youPx, barY, otherPx, barH);
+      }
+      ctx.restore();
+
+      if (!isHalf) {
+        ctx.fillStyle = t.halfLine;
+        roundRectPath(ctx, pad + innerW / 2 - 1, barY - 3, 2, barH + 6, 1);
+        ctx.fill();
+      }
+
+      // Legend
+      const legY = barY + barH + 14;
+      let lx = pad;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.font = `450 11px ${t.fontSans}`;
+
+      if (w.hasPersonal) {
+        ctx.fillStyle = toneCol;
+        ctx.beginPath();
+        ctx.arc(lx + 3.5, legY, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        lx += 12;
+        ctx.fillStyle = t.sub;
+        const lbl = `You ${fmtMOnly(w.tokens)}`;
+        ctx.fillText(lbl, lx, legY);
+        lx += ctx.measureText(lbl).width + 14;
+      }
+
+      if (!isHalf) {
+        ctx.fillStyle = hatch || t.otherFill;
+        ctx.fillRect(lx, legY - 3.5, 7, 7);
+        ctx.strokeStyle = t.halfLine;
+        ctx.lineWidth = 0.75;
+        ctx.strokeRect(lx + 0.35, legY - 3.15, 6.3, 6.3);
+        lx += 12;
+        ctx.fillStyle = t.sub;
+        const lbl = `${w.hasPersonal ? "Other" : "Pool"} ${fmtPct(w.otherBar)}`;
+        ctx.fillText(lbl, lx, legY);
+        lx += ctx.measureText(lbl).width + 14;
+      } else {
+        ctx.fillStyle = t.sub;
+        const lbl = `Cap ${fmtMOnly(w.halfTokens)}`;
+        ctx.fillText(lbl, lx, legY);
+        lx += ctx.measureText(lbl).width + 14;
+      }
+
+      ctx.fillStyle = t.sub;
+      ctx.fillText(w.hasPersonal ? `Pool ${fmtPct(w.used)} used` : "Pool only", lx, legY);
+
+      if (isHero && w.hasPersonal) {
+        drawPill(ctx, W - pad, legY - 10, w.halfPill, toneSoft, toneCol, `600 11px ${t.fontSans}`, true);
+      }
+
+      y += (isHero ? 72 : 66) + (isHero ? 0 : 16);
+    }
+
+    drawRow(f, "5-hour", false);
+    drawRow(wk, "Weekly", true);
+
+    // Footer divider
+    y += 14;
+    ctx.strokeStyle = t.line;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad, y + 0.5);
+    ctx.lineTo(W - pad, y + 0.5);
+    ctx.stroke();
+    y += 16;
+
+    const p = wk.personal;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    if (wk.hasPersonal) {
+      let fx = pad;
+      const parts = [
+        [fmtMOnly(p.tokens), true],
+        [" tokens  ·  ", false],
+        [`${(wk.cacheRate * 100).toFixed(0)}%`, true],
+        [" cached  ·  ", false],
+        [fmtInt(p.calls), true],
+        [" calls", false]
+      ];
+      for (const [txt, bold] of parts) {
+        ctx.font = `${bold ? "620" : "450"} 11.5px ${t.fontSans}`;
+        ctx.fillStyle = bold ? t.ink : t.sub;
+        ctx.fillText(txt, fx, y + 4);
+        fx += ctx.measureText(txt).width;
+      }
+
+      if (detailsOpen) {
+        y += 20;
+        const sumT = Math.max(p.tokens, 1);
+        const outW = p.output ? Math.max((p.output / sumT) * innerW, 5) : 0;
+        const inW = (p.uncachedInput + p.cacheWrite) ? Math.max(((p.uncachedInput + p.cacheWrite) / sumT) * innerW, 3) : 0;
+        const gap = (inW > 0 ? 1 : 0) + (outW > 0 ? 1 : 0);
+        const caW = Math.max(0, innerW - inW - outW - gap);
+
+        ctx.save();
+        roundRectPath(ctx, pad, y, innerW, 6, 3);
+        ctx.fillStyle = t.track;
+        ctx.fill();
+        ctx.clip();
+        let sx = pad;
+        if (caW > 0) {
+          ctx.globalAlpha = 0.75;
+          ctx.fillStyle = t.toneSafe;
+          ctx.fillRect(sx, y, caW, 6);
+          sx += caW + 1;
+        }
+        if (inW > 0) {
+          ctx.globalAlpha = 0.88;
+          ctx.fillStyle = t.toneWarn;
+          ctx.fillRect(sx, y, inW, 6);
+          sx += inW + 1;
+        }
+        if (outW > 0) {
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = t.toneHigh;
+          ctx.fillRect(sx, y, outW, 6);
+        }
+        ctx.restore();
+
+        y += 18;
+        const cells = [
+          [p.cacheWrite > 0 ? "Input + write" : "Uncached input", fmtCompact(p.uncachedInput + p.cacheWrite), "", false],
+          ["Cached reads", fmtCompact(p.cachedInput), "", false],
+          ["Output (reason)", fmtCompact(p.output), ` (${fmtCompact(p.reasoning)})`, false],
+          ["Calls · Source", fmtInt(p.calls), ` ${wk.source}`, true]
+        ];
+        const colW = innerW / 4;
+        cells.forEach(([k, main, sub, isMono], i) => {
+          const cx = pad + i * colW;
+          ctx.font = `450 10px ${t.fontSans}`;
+          ctx.fillStyle = t.sub;
+          ctx.fillText(k, cx, y);
+          ctx.font = `620 12px ${t.fontSans}`;
+          ctx.fillStyle = t.ink;
+          ctx.fillText(main, cx, y + 16);
+          if (sub) {
+            const mw = ctx.measureText(main).width;
+            ctx.font = isMono ? `450 10px ${t.fontMono}` : `450 10.5px ${t.fontSans}`;
+            ctx.fillStyle = t.sub;
+            ctx.fillText(sub, cx + mw + 2, y + 16);
+          }
+        });
+      }
+    } else {
+      ctx.font = `450 11.5px ${t.fontSans}`;
+      ctx.fillStyle = t.sub;
+      ctx.fillText("Personal token tracking applies to Gemini Models only; this group shows the shared pool.", pad, y + 4);
+    }
+
+    return canvas;
+  }
+
+  async function copyScreenshot(btn, snap) {
+    const canvas = renderCardCanvas(snap);
+    const dataUrl = canvas.toDataURL("image/png");
+    const makeBlob = () => new Promise((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG encode failed"))), "image/png")
+    );
+
+    let copied = false;
+    if (typeof ClipboardItem !== "undefined" && navigator.clipboard && navigator.clipboard.write) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": makeBlob() })]);
+        copied = true;
+      } catch (_) {
+        try {
+          const blob = await makeBlob();
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+          copied = true;
+        } catch (__) {}
+      }
+    }
+
+    if (copied) {
+      state.shotPreview = null;
+      const orig = btn.innerHTML;
+      btn.classList.add("copied");
+      btn.textContent = "Copied PNG ✓";
+      setTimeout(() => {
+        btn.classList.remove("copied");
+        btn.innerHTML = orig;
+      }, 1600);
+      return;
+    }
+
+    state.shotPreview = dataUrl;
+    render();
+  }
 
   function render() {
     const checkedMs = DATA.checkedAt ? new Date(DATA.checkedAt).getTime() : NaN;
@@ -726,7 +1206,8 @@
         <div class="controls">
           ${groupSwitcher}
           ${scaleSwitcher}
-          <button class="icon-btn" id="copy-btn" title="Copy summary for friend">${COPY_ICON}<span>Copy</span></button>
+          <button class="icon-btn" id="copy-btn" title="Copy text summary">${COPY_ICON}<span>Copy</span></button>
+          <button class="icon-btn" id="shot-btn" title="Copy card screenshot (PNG) to clipboard">${CAMERA_ICON}<span>PNG</span></button>
         </div>
       </div>
 
@@ -736,21 +1217,41 @@
       </div>
 
       ${footerHtml}
+
+      ${state.shotPreview ? `
+        <div class="shot-fallback">
+          <div class="shot-fallback-bar">
+            <span>Clipboard image write is blocked in this frame — right-click the image to copy, or save PNG:</span>
+            <div class="controls">
+              <a class="icon-btn" href="${state.shotPreview}" download="antigravity-usage.png" style="text-decoration:none;">Save PNG</a>
+              <button class="icon-btn" id="close-shot">Close</button>
+            </div>
+          </div>
+          <img class="shot-preview-img" src="${state.shotPreview}" alt="Antigravity usage card screenshot">
+        </div>` : ""}
     `;
 
     app.querySelectorAll("[data-grp]").forEach((b) => {
-      b.onclick = () => { state.group = Number(b.dataset.grp); render(); };
+      b.onclick = () => { state.group = Number(b.dataset.grp); state.shotPreview = null; render(); };
     });
     app.querySelectorAll("[data-scale]").forEach((b) => {
-      b.onclick = () => { state.scale = b.dataset.scale; render(); };
+      b.onclick = () => { state.scale = b.dataset.scale; state.shotPreview = null; render(); };
     });
     const toggle = app.querySelector("#toggle-details");
     if (toggle) {
-      toggle.onclick = () => { state.details = !state.details; render(); };
+      toggle.onclick = () => { state.details = !state.details; state.shotPreview = null; render(); };
     }
     const copyBtn = app.querySelector("#copy-btn");
     if (copyBtn) {
       copyBtn.onclick = (e) => copyWithFeedback(e.currentTarget, buildShareText(grp.name || "Antigravity", wk));
+    }
+    const shotBtn = app.querySelector("#shot-btn");
+    if (shotBtn) {
+      shotBtn.onclick = (e) => copyScreenshot(e.currentTarget, { grp, wk, f, isHalf, detailsOpen: state.details });
+    }
+    const closeShot = app.querySelector("#close-shot");
+    if (closeShot) {
+      closeShot.onclick = () => { state.shotPreview = null; render(); };
     }
   }
 
