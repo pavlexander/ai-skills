@@ -24,6 +24,7 @@ Each window has a `personalSource`, which says where your own numbers came from:
 - `five` is the window with `"window": "5h"`. `weekly` is the window with `"window": "weekly"`.
 - If `weekly` is missing, use 0 for its values. If `five` is missing, leave the 5-hour block out of the card.
 - Pool percent: `round(used * 100, 1)`.
+- Pool left percent: `round(remaining * 100, 1)`.
 - Your percent: `round(personalShare * 100, 1)`.
 - Your fill width: `round(min(personalShare, used, 1) * 100, 1)`.
 - Tokens: `round(personal.tokens / 1000000, 1) + "M"`.
@@ -142,7 +143,7 @@ Use the template below. If `five.disabled` is true, use the paused 5-hour block.
     <div class="row" style="margin-top: 8px;">
       <div class="legend">
         <span><span class="dot" style="background: var(--tone);"></span>You {{WEEKLY_YOU_TOKENS}}</span>
-        <span><span class="dot" style="background: var(--pool-tint);"></span>Pool {{WEEKLY_POOL_PCT}}% used</span>
+        <span><span class="dot" style="background: var(--pool-tint);"></span>Pool {{WEEKLY_POOL_PCT}}% used · {{WEEKLY_LEFT_PCT}}% left</span>
       </div>
       <span class="pill pill-tone">{{WEEKLY_HALF_PILL}}</span>
     </div>
@@ -189,7 +190,7 @@ Active 5-hour block:
   </div>
   <div class="legend" style="margin-top: 8px;">
     <span><span class="dot" style="background: var(--tone);"></span>You {{FIVE_YOU_TOKENS}}</span>
-    <span><span class="dot" style="background: var(--pool-tint);"></span>Pool {{FIVE_POOL_PCT}}% used</span>
+    <span><span class="dot" style="background: var(--pool-tint);"></span>Pool {{FIVE_POOL_PCT}}% used · {{FIVE_LEFT_PCT}}% left</span>
   </div>
 </div>
 ```
