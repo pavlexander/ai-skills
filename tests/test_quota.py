@@ -185,50 +185,6 @@ class Main(unittest.TestCase):
         self.assertEqual(claude["windows"][0]["personal"]["tokens"], 0)
         self.assertEqual(claude["windows"][0]["remaining"], 1.0)  # clamped
 
-    def run_weekly(self, remaining):
-        reset = iso(datetime.now(UTC) + timedelta(days=1))
-        agy = {"command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [
-            {"window": "weekly", "remaining_fraction": remaining, "reset_time": reset}]}]}}}
-        with tempfile.TemporaryDirectory() as home:
-            when = datetime.now(UTC) - timedelta(hours=3)
-            # 1M uncached ($3) + 9M cached ($1.35) + 1M output ($15) = $19.35 of list-price cost
-            make_t3(home, turns=[("pt-ag", "completed", iso(when), iso(when),
-                                  usage(10_000_000, 9_000_000, 1_000_000))])
-            out = io.StringIO()
-            with mock.patch.dict(os.environ, {"T3CODE_HOME": home}), \
-                    mock.patch.object(quota, "find_agy", return_value="agy"), \
-                    mock.patch.object(quota, "run_agy", return_value=agy), \
-                    contextlib.redirect_stdout(out):
-                quota.main()
-        return json.loads(out.getvalue())["groups"][0]["windows"][0]
-
-    def test_share_is_cost_weighted_not_raw_tokens(self):
-        weekly = self.run_weekly(remaining=0.4)
-        self.assertAlmostEqual(weekly["personal"]["cost"], 19.35)
-        self.assertEqual(weekly["poolUsd"], quota.DEFAULT_WEEKLY_POOL_USD)
-        # 11M tokens against a $580 pool is 3.3%; counting every token equally would give far more.
-        self.assertAlmostEqual(weekly["personalShare"], 19.35 / 580, places=5)
-        self.assertFalse(weekly["personalCapped"])
-
-    def test_share_never_exceeds_what_the_pool_shows_as_used(self):
-        weekly = self.run_weekly(remaining=0.99)  # pool only 1% used, but the estimate says 3.3%
-        self.assertAlmostEqual(weekly["personalShare"], 0.01, places=5)
-        self.assertAlmostEqual(weekly["personalEstimate"], 19.35 / 580, places=5)
-        self.assertTrue(weekly["personalCapped"])
-        self.assertLessEqual(weekly["personalShare"], weekly["used"] + 1e-9)
-
-    def test_config_overrides_and_bad_values(self):
-        weekly, five, rates = quota.read_config()
-        self.assertEqual((weekly, five), (quota.DEFAULT_WEEKLY_POOL_USD, quota.DEFAULT_FIVE_HOUR_POOL_USD))
-        self.assertEqual(rates, quota.DEFAULT_RATES)
-        for text, expect in (('{"weeklyPoolUsd": 100, "ratesPerMillion": {"output": 20}}', (100.0, 20.0)),
-                             ('{"weeklyPoolUsd": -5, "ratesPerMillion": {"output": "x"}}', (580.0, 15.0)),
-                             ("not json", (580.0, 15.0)),
-                             ('{"weeklyPoolTokens": 1536000000}', (580.0, 15.0))):  # legacy keys ignored
-            with mock.patch.object(Path, "read_text", return_value=text):
-                weekly, _, rates = quota.read_config()
-            self.assertEqual((weekly, rates["output"]), expect, text)
-
 
 class RunAgy(unittest.TestCase):
     def test_strips_ssh_upfront_in_antigravity_shell(self):

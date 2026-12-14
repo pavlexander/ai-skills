@@ -10,7 +10,7 @@ Antigravity usage for T3 Code: an interactive card with the 5-hour and weekly wi
 
 - Reads the live quota with `agy usage --json` and injects raw JSON into a client-side `widget.html` template.
 - Shows the 5-hour and weekly windows with remaining %, live local-time countdown, and even-pace indicator.
-- Solid colored segment: this PC's share, estimated from local T3 token history and weighted by token cost (cached tokens cost far less), never above what the pool reports as used.
+- Solid colored segment: this PC's share, estimated from local T3 token history.
 - Hatched segment: other/shared pool usage, with a 50% fair-share divider.
 - Controls: `Pool` / `My 50%` scale toggle, quota group switcher, one-click Copy text & PNG screenshot buttons, and collapsible token breakdown.
 

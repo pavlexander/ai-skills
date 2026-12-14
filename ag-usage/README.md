@@ -19,13 +19,9 @@ Interactive controls run client-side in `widget.html` directly from the raw JSON
 
 ## Calculation
 
-Antigravity charges quota in proportion to token cost, so a cached token weighs far less than a fresh one. Your share is therefore measured as **USD-equivalent cost** at list prices (per million tokens: $3 uncached input, $0.15 cached input, $15 output), not as a raw token count.
+Total tokens are `uncached input + cached input + cache write + output`.
 
-`share = cost / pool`, and it is **capped at the pool's reported usage**: one PC cannot have used more than the whole pool shows as used. When the cap kicks in, the source tag reads `... · capped`: your estimated cost is more than the pool reports, so the pool size in `config.json` is probably too small (or the pool was just reset and the numbers lag).
-
-Token totals (`uncached input + cached input + cache write + output`) are still shown in the breakdown. Reasoning is a subset of output, so it is shown separately and not added again.
-
-The two views: **Pool** shows the whole shared pool (your slice, other users' slice, what is left, with a line at 50%). **My 50%** zooms the bar to your own allowance, so full width means you have used all of your half.
+Reasoning is a subset of output, so it is shown separately and not added to the total. This matches the number T3 uses.
 
 ## Where your numbers come from
 
@@ -42,17 +38,14 @@ The pool size is in `config.json`:
 
 ```json
 {
-  "weeklyPoolUsd": 580,
-  "fiveHourPoolUsd": 130,
-  "ratesPerMillion": { "uncachedInput": 3, "cachedInput": 0.15, "cacheWrite": 3, "output": 15 }
+  "weeklyPoolTokens": 1536000000,
+  "fiveHourPoolTokens": 45714286
 }
 ```
 
-- **Weekly pool, $580:** calibrated from one fully used week of two accounts (about $342 and $238 of list-price cost). The 50% line is $290.
-- **5-hour pool, $130:** an estimate. Google reports only a percentage, so the true size is unknown; this is the smallest value that never puts your usage above what the pool shows as used. If you see `capped` often on the 5-hour bar, raise it. Calibrate by comparing both PCs while the 5-hour window is active.
-- **Rates:** the list prices used to weigh tokens.
+The default weekly pool is 1.536B, calibrated from a full week's combined usage of both PCs. That makes the 50% line 768M. Change it if you get a better calibration.
 
-Old configs with `weeklyPoolTokens` still work: those keys are ignored and the defaults above apply.
+The 5-hour pool defaults to one week's even pace: `weeklyPoolTokens * 5 / 168`.
 
 ## Requirements
 

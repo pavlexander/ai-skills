@@ -1,10 +1,4 @@
 {
-  "weeklyPoolUsd": 580,
-  "fiveHourPoolUsd": 130,
-  "ratesPerMillion": {
-    "uncachedInput": 3,
-    "cachedInput": 0.15,
-    "cacheWrite": 3,
-    "output": 15
-  }
+  "weeklyPoolTokens": 1536000000,
+  "fiveHourPoolTokens": 45714286
 }
