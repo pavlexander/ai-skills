@@ -1,0 +1,762 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Antigravity usage</title>
+<style>
+  :root {
+    --ink: var(--foreground, #18181b);
+    --sub: var(--muted-foreground, #71717a);
+    --surface: var(--card, #ffffff);
+    --line: var(--border, #e4e4e7);
+    --rad: var(--radius, 12px);
+    --sans: var(--font-sans, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+
+    /* Calm, eye-friendly status palette (works in light & dark themes) */
+    --tone-safe: #5f9a7d;
+    --tone-warn: #c79344;
+    --tone-high: #bf6b5e;
+    --other-fill: color-mix(in srgb, var(--ink) 20%, transparent);
+    --other-stripe: color-mix(in srgb, var(--ink) 10%, transparent);
+    --track: color-mix(in srgb, var(--ink) 7%, transparent);
+    --half-line: color-mix(in srgb, var(--ink) 58%, transparent);
+    --pace-pin: color-mix(in srgb, var(--ink) 72%, transparent);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--rad);
+    padding: 16px;
+  }
+
+  .num { font-variant-numeric: tabular-nums; }
+  .muted { color: var(--sub); }
+
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .title {
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .reset-sub {
+    font-size: 11px;
+    color: var(--sub);
+    margin-top: 1px;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .seg-ctrl {
+    display: inline-flex;
+    background: var(--track);
+    padding: 2px;
+    border-radius: 8px;
+    gap: 2px;
+  }
+  .seg-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--sub);
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 550;
+    padding: 3px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 140ms ease, color 140ms ease;
+    white-space: nowrap;
+  }
+  .seg-btn:hover { color: var(--ink); }
+  .seg-btn.active {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 1px 2px color-mix(in srgb, #000 10%, transparent);
+  }
+
+  .icon-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: transparent;
+    border: 1px solid var(--line);
+    color: var(--sub);
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 550;
+    padding: 3px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+    white-space: nowrap;
+  }
+  .icon-btn:hover {
+    color: var(--ink);
+    background: var(--track);
+  }
+  .icon-btn.copied {
+    color: var(--tone-safe);
+    border-color: color-mix(in srgb, var(--tone-safe) 45%, transparent);
+    background: color-mix(in srgb, var(--tone-safe) 10%, transparent);
+  }
+
+  .rows {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 13px;
+  }
+  .row-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 4px;
+  }
+  .row-title {
+    font-size: 12px;
+    font-weight: 620;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .right-stat {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 7px;
+    font-size: 12px;
+  }
+  .left-big {
+    font-weight: 700;
+    font-size: 13px;
+    color: var(--ink);
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .pill-tone {
+    background: color-mix(in srgb, var(--tone) 15%, transparent);
+    color: var(--tone);
+  }
+  .pill-neutral {
+    background: var(--track);
+    color: var(--sub);
+    font-weight: 550;
+  }
+
+  .meter-wrap {
+    position: relative;
+    padding: 4px 0;
+  }
+  .meter {
+    height: 11px;
+    border-radius: 999px;
+    background: var(--track);
+    position: relative;
+    overflow: hidden;
+    display: flex;
+  }
+  .meter.lg { height: 15px; }
+  .meter.sm { height: 8px; }
+
+  .seg-you {
+    height: 100%;
+    background: var(--tone);
+    transition: width 280ms cubic-bezier(.22,1,.36,1), background 200ms ease;
+    position: relative;
+    z-index: 2;
+  }
+  .seg-other {
+    height: 100%;
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--other-fill),
+      var(--other-fill) 4px,
+      var(--other-stripe) 4px,
+      var(--other-stripe) 8px
+    );
+    transition: width 280ms cubic-bezier(.22,1,.36,1);
+    position: relative;
+    z-index: 1;
+  }
+  .half-mark {
+    position: absolute;
+    left: 50%;
+    top: 1px;
+    bottom: 1px;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--half-line);
+    border-radius: 2px;
+    z-index: 4;
+    pointer-events: none;
+  }
+  .pace-tick {
+    position: absolute;
+    top: -1px;
+    width: 0;
+    height: 0;
+    margin-left: -4px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid var(--pace-pin);
+    z-index: 5;
+    pointer-events: none;
+    transition: left 280ms ease;
+  }
+
+  .legend {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--sub);
+  }
+  .legend-items {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .swatch-other {
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+    display: inline-block;
+    flex-shrink: 0;
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--other-fill),
+      var(--other-fill) 2px,
+      transparent 2px,
+      transparent 4px
+    );
+    border: 1px solid color-mix(in srgb, var(--ink) 25%, transparent);
+  }
+
+  .footer {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+  .drawer-toggle {
+    appearance: none;
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--sub);
+    font-family: var(--sans);
+    font-size: 11px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    width: 100%;
+    gap: 8px;
+    text-align: left;
+  }
+  .drawer-toggle:hover { color: var(--ink); }
+  .drawer-toggle b { color: var(--ink); font-weight: 600; }
+
+  .details {
+    display: none;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--line);
+  }
+  .details.open { display: block; }
+
+  .token-strip {
+    height: 6px;
+    border-radius: 999px;
+    overflow: hidden;
+    display: flex;
+    gap: 1px;
+    background: var(--track);
+    margin-bottom: 8px;
+  }
+  .token-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .token-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .token-cell .k { font-size: 10px; color: var(--sub); }
+  .token-cell .v { font-size: 12px; font-weight: 620; }
+  .source-tag { font-family: var(--mono); font-size: 10px; color: var(--sub); font-weight: 450; }
+
+  .error-box {
+    font-size: 12.5px;
+    color: var(--tone-high);
+  }
+
+  @media (max-width: 500px) {
+    .token-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+</head>
+<body>
+<div class="card" id="app"></div>
+
+<script>
+(() => {
+  const DATA = /*__QUOTA_JSON__*/null;
+  const app = document.getElementById("app");
+
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[c]);
+
+  if (!DATA || typeof DATA !== "object") {
+    app.innerHTML = `<div class="error-box">No Antigravity quota data provided.</div>`;
+    return;
+  }
+  if (DATA.error) {
+    app.innerHTML = `<div class="error-box">${esc(DATA.error)}</div>`;
+    return;
+  }
+
+  const groups = Array.isArray(DATA.groups) ? DATA.groups : [];
+  if (!groups.length) {
+    app.innerHTML = `<div class="error-box">No quota groups returned by agy usage.</div>`;
+    return;
+  }
+
+  const defaultGroupIndex = (() => {
+    const idx = groups.findIndex((g) => /gemini/i.test(String(g?.name || "")));
+    return idx >= 0 ? idx : 0;
+  })();
+
+  const state = {
+    group: defaultGroupIndex,
+    scale: "pool",
+    details: false
+  };
+
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const fmtPct = (frac) => (frac * 100).toFixed(1) + "%";
+  const fmtMOnly = (n) => ((n || 0) / 1e6).toFixed(1) + "M";
+  const fmtCompact = (n) => {
+    const v = Number(n) || 0;
+    if (v === 0) return "0.0M";
+    if (v >= 1e9) return (v / 1e9).toFixed(2) + "B";
+    if (v >= 1e5) return (v / 1e6).toFixed(1) + "M";
+    if (v >= 1e3) return (v / 1e3).toFixed(0) + "k";
+    return String(Math.round(v));
+  };
+  const fmtInt = (n) => Math.round(Number(n) || 0).toLocaleString();
+
+  function toneFor(share) {
+    if (share < 0.25) return "var(--tone-safe)";
+    if (share < 0.45) return "var(--tone-warn)";
+    return "var(--tone-high)";
+  }
+
+  function shortGroupName(name) {
+    const s = String(name || "");
+    if (/gemini/i.test(s)) return "Gemini";
+    if (/claude|gpt/i.test(s)) return "Claude & GPT";
+    return s || "Pool";
+  }
+
+  function fmtDuration(ms) {
+    if (ms <= 0) return "";
+    const mins = Math.floor(ms / 60000);
+    const d = Math.floor(mins / 1440);
+    const h = Math.floor((mins % 1440) / 60);
+    const m = mins % 60;
+    if (d > 0) return `${d}d ${h}h`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${Math.max(m, 1)}m`;
+  }
+
+  function fmtResetLabel(iso, liveNowMs) {
+    if (!iso) return "";
+    const dt = new Date(iso);
+    if (isNaN(dt.getTime())) return "";
+    const now = new Date(liveNowMs);
+    const sameDay = (a, b) => a.getFullYear() === b.getFullYear()
+      && a.getMonth() === b.getMonth()
+      && a.getDate() === b.getDate();
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const hhmm = dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+    let day = dt.toLocaleDateString([], { weekday: "short" });
+    if (sameDay(dt, now)) day = "today";
+    else if (sameDay(dt, tomorrow)) day = "tomorrow";
+    const diff = dt.getTime() - liveNowMs;
+    if (diff > 0) return `Resets ${day} ${hhmm} · ${fmtDuration(diff)}`;
+    return `Reset ${day} ${hhmm}`;
+  }
+
+  function emptyWindow(kind, poolTokens) {
+    return {
+      window: kind,
+      remaining: 1,
+      used: 0,
+      disabled: false,
+      resetsAt: null,
+      windowStart: null,
+      windowEnd: null,
+      poolTokens: poolTokens || 1,
+      personalShare: 0,
+      personalSource: "none",
+      personal: { tokens: 0, uncachedInput: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, calls: 0 }
+    };
+  }
+
+  function computeWindow(raw, checkedMs, liveNowMs, groupHasPersonal) {
+    if (!raw) return null;
+    const poolTokens = Number(raw.poolTokens) || 1;
+    const used = clamp(Number(raw.used) || 0, 0, 1);
+    const left = clamp(raw.remaining != null ? Number(raw.remaining) : 1 - used, 0, 1);
+    const p = raw.personal || { tokens: 0, uncachedInput: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, calls: 0 };
+    const tokens = Number(p.tokens) || 0;
+    const share = Math.max(0, Number(raw.personalShare) || 0);
+    const hasPersonal = groupHasPersonal && raw.personalSource !== "none";
+    const youBar = hasPersonal ? clamp(Math.min(share, used), 0, 1) : 0;
+    const otherBar = clamp(used - youBar, 0, 1);
+    const halfTokens = poolTokens / 2;
+    const diffHalf = Math.abs(tokens - halfTokens);
+    const overHalf = share >= 0.5;
+    const halfPill = overHalf
+      ? `+${fmtMOnly(diffHalf)} over half`
+      : `${fmtMOnly(diffHalf)} under half`;
+
+    let elapsedFrac = null;
+    let paceText = "";
+    if (!raw.disabled && raw.windowStart && raw.windowEnd) {
+      const s = new Date(raw.windowStart).getTime();
+      const e = new Date(raw.windowEnd).getTime();
+      if (!isNaN(s) && !isNaN(e) && e > s) {
+        // Anchor pace to checkedAt so historical cards stay accurate when re-read later.
+        const refMs = !isNaN(checkedMs) ? checkedMs : liveNowMs;
+        elapsedFrac = clamp((refMs - s) / (e - s), 0, 1);
+        const paceDelta = left - (1 - elapsedFrac);
+        const absP = (Math.abs(paceDelta) * 100).toFixed(1) + "%";
+        if (left <= 0) paceText = "Limit reached";
+        else if (Math.abs(paceDelta) < 0.03) paceText = "On pace";
+        else if (paceDelta > 0) paceText = `${absP} under pace`;
+        else paceText = `${absP} ahead of pace`;
+      }
+    }
+
+    const totalIn = (Number(p.uncachedInput) || 0) + (Number(p.cachedInput) || 0) + (Number(p.cacheWrite) || 0);
+    const cacheRate = totalIn > 0 ? (Number(p.cachedInput) || 0) / totalIn : 0;
+    const resetMs = raw.resetsAt ? new Date(raw.resetsAt).getTime() : NaN;
+    const countdown = !isNaN(resetMs) && resetMs > liveNowMs ? fmtDuration(resetMs - liveNowMs) : "";
+
+    return {
+      window: raw.window,
+      disabled: !!raw.disabled,
+      used,
+      left,
+      share,
+      hasPersonal,
+      youBar,
+      otherBar,
+      tone: hasPersonal ? toneFor(share) : "var(--sub)",
+      tokens,
+      poolTokens,
+      halfTokens,
+      halfPill,
+      elapsedFrac,
+      paceText,
+      resetLabel: fmtResetLabel(raw.resetsAt, liveNowMs),
+      countdown,
+      source: String(raw.personalSource || "none"),
+      personal: {
+        tokens,
+        uncachedInput: Number(p.uncachedInput) || 0,
+        cachedInput: Number(p.cachedInput) || 0,
+        cacheWrite: Number(p.cacheWrite) || 0,
+        output: Number(p.output) || 0,
+        reasoning: Number(p.reasoning) || 0,
+        calls: Number(p.calls) || 0
+      },
+      cacheRate
+    };
+  }
+
+  function buildShareText(groupName, wk) {
+    const p = wk.personal;
+    const lines = [
+      `Antigravity usage — ${groupName}${wk.resetLabel ? ` (${wk.resetLabel})` : ""}`,
+      `Pool: ${fmtPct(wk.used)} used · ${fmtPct(wk.left)} left`
+    ];
+    if (wk.hasPersonal) {
+      lines.push(`Me: ${fmtMOnly(wk.tokens)} (${fmtPct(wk.share)} of pool · ${wk.halfPill})`);
+      const writePart = p.cacheWrite > 0 ? ` · ${fmtMOnly(p.cacheWrite)} cache write` : "";
+      lines.push(
+        `Breakdown: ${fmtMOnly(p.uncachedInput)} input · ${fmtMOnly(p.cachedInput)} cached${writePart} · ${fmtMOnly(p.output)} output (${fmtMOnly(p.reasoning)} reasoning) · ${fmtInt(p.calls)} calls`
+      );
+    }
+    return lines.join("\n");
+  }
+
+  function copyWithFeedback(btn, text) {
+    const mark = () => {
+      const orig = btn.innerHTML;
+      btn.classList.add("copied");
+      btn.textContent = "Copied ✓";
+      setTimeout(() => {
+        btn.classList.remove("copied");
+        btn.innerHTML = orig;
+      }, 1500);
+    };
+    const fallback = () => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch (_) {}
+      document.body.removeChild(ta);
+      mark();
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(mark).catch(fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  const COPY_ICON = `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1.5 1.5 0 0 0-1.5-1.5h-5.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"/></svg>`;
+
+  function render() {
+    const checkedMs = DATA.checkedAt ? new Date(DATA.checkedAt).getTime() : NaN;
+    const liveNowMs = Date.now();
+    const grp = groups[clamp(state.group, 0, groups.length - 1)] || groups[0];
+    const wins = Array.isArray(grp.windows) ? grp.windows : [];
+    const groupHasPersonal = wins.some((w) => w && w.personalSource && w.personalSource !== "none");
+
+    const wkRaw = wins.find((w) => w && w.window === "weekly")
+      || emptyWindow("weekly", DATA.weeklyPoolTokens);
+    const fRaw = wins.find((w) => w && w.window === "5h") || null;
+
+    const wk = computeWindow(wkRaw, checkedMs, liveNowMs, groupHasPersonal);
+    const f = fRaw ? computeWindow(fRaw, checkedMs, liveNowMs, groupHasPersonal) : null;
+    const isHalf = groupHasPersonal && state.scale === "half";
+
+    function renderBarRow(w, title, isHero) {
+      if (!w) return "";
+      if (w.disabled) {
+        return `
+          <div>
+            <div class="row-head">
+              <span class="row-title">${esc(title)} <span class="pill pill-neutral">Paused</span></span>
+              <span class="muted" style="font-size:11px;">Waiting for weekly reset</span>
+            </div>
+            <div class="meter-wrap">
+              <div class="meter sm"></div>
+              <div class="half-mark" title="50% fair-share mark"></div>
+            </div>
+          </div>`;
+      }
+
+      const youW = isHalf
+        ? clamp(w.share / 0.5, 0, 1) * 100
+        : (w.youBar * 100);
+      const otherW = isHalf ? 0 : (w.otherBar * 100);
+      const youMin = youW > 0 && youW < 1.2 ? "min-width: 4px;" : "";
+      const paceLeft = !isHalf && w.elapsedFrac != null ? (w.elapsedFrac * 100).toFixed(1) : null;
+      const barTooltip = w.hasPersonal
+        ? `You: ${fmtPct(w.share)} (${fmtMOnly(w.tokens)}) | Other: ${fmtPct(w.otherBar)} | Left: ${fmtPct(w.left)}`
+        : `Pool used: ${fmtPct(w.used)} | Left: ${fmtPct(w.left)}`;
+
+      return `
+        <div style="--tone:${w.tone};">
+          <div class="row-head">
+            <span class="row-title">
+              ${esc(title)}
+              ${!isHero && w.countdown ? `<span class="muted num" style="font-weight:450;font-size:11px;">· resets in ${esc(w.countdown)}</span>` : ""}
+              ${isHero && w.paceText ? `<span class="pill pill-neutral">${esc(w.paceText)}</span>` : ""}
+            </span>
+            <span class="right-stat num">
+              ${w.hasPersonal ? `
+                <span style="color:var(--tone);font-weight:700;">${isHalf ? fmtPct(w.share * 2) + " of half" : fmtPct(w.share) + " yours"}</span>
+                <span class="muted">·</span>
+              ` : `
+                <span class="muted">${fmtPct(w.used)} used</span>
+                <span class="muted">·</span>
+              `}
+              <span class="left-big">${fmtPct(w.left)} left</span>
+            </span>
+          </div>
+          <div class="meter-wrap" title="${esc(barTooltip)}">
+            ${paceLeft !== null ? `<div class="pace-tick" style="left:${paceLeft}%;" title="Even pace (${paceLeft}% of window elapsed)"></div>` : ""}
+            <div class="meter ${isHero ? "lg" : ""}">
+              ${youW > 0 ? `<div class="seg-you" style="width:${youW.toFixed(2)}%;${youMin}"></div>` : ""}
+              ${otherW > 0 ? `<div class="seg-other" style="width:${otherW.toFixed(2)}%;"></div>` : ""}
+            </div>
+            ${!isHalf ? `<div class="half-mark" title="50% fair-share mark"></div>` : ""}
+          </div>
+          <div class="legend num">
+            <div class="legend-items">
+              ${w.hasPersonal ? `<span class="legend-item"><span class="dot" style="background:var(--tone);"></span>You ${fmtMOnly(w.tokens)}</span>` : ""}
+              ${!isHalf ? `<span class="legend-item"><span class="swatch-other"></span>${w.hasPersonal ? "Other" : "Pool"} ${fmtPct(w.otherBar)}</span>` : `<span class="legend-item muted">Cap ${fmtMOnly(w.halfTokens)}</span>`}
+              ${w.hasPersonal ? `<span class="legend-item muted">Pool ${fmtPct(w.used)} used</span>` : `<span class="legend-item muted">Pool only</span>`}
+            </div>
+            ${isHero && w.hasPersonal ? `<span class="pill pill-tone">${esc(w.halfPill)}</span>` : ""}
+          </div>
+        </div>`;
+    }
+
+    const p = wk.personal;
+    const sumT = Math.max(p.tokens, 1);
+    const caPct = (p.cachedInput / sumT) * 100;
+    const inPct = ((p.uncachedInput + p.cacheWrite) / sumT) * 100;
+    const outPct = (p.output / sumT) * 100;
+
+    const groupSwitcher = groups.length > 1
+      ? `<div class="seg-ctrl" role="tablist" aria-label="Quota group">${groups.map((g, i) =>
+          `<button class="seg-btn ${i === state.group ? "active" : ""}" data-grp="${i}" role="tab" aria-selected="${i === state.group}">${esc(shortGroupName(g?.name))}</button>`
+        ).join("")}</div>`
+      : "";
+
+    const scaleSwitcher = groupHasPersonal
+      ? `<div class="seg-ctrl" title="Switch bar scale">
+          <button class="seg-btn ${!isHalf ? "active" : ""}" data-scale="pool">Pool</button>
+          <button class="seg-btn ${isHalf ? "active" : ""}" data-scale="half">My 50%</button>
+        </div>`
+      : "";
+
+    const footerHtml = wk.hasPersonal
+      ? `
+        <div class="footer">
+          <button class="drawer-toggle num" id="toggle-details" aria-expanded="${state.details}">
+            <span><b>${fmtMOnly(p.tokens)}</b> tokens · <b>${(wk.cacheRate * 100).toFixed(0)}%</b> cached · <b>${fmtInt(p.calls)}</b> calls</span>
+            <span>${state.details ? "Hide breakdown ▴" : "Token breakdown ▾"}</span>
+          </button>
+          <div class="details ${state.details ? "open" : ""}">
+            <div class="token-strip">
+              <div style="width:${caPct.toFixed(1)}%;background:var(--tone-safe);opacity:.72;" title="Cached reads"></div>
+              <div style="width:${inPct.toFixed(1)}%;background:var(--tone-warn);opacity:.85;" title="Uncached input${p.cacheWrite > 0 ? " + cache write" : ""}"></div>
+              <div style="width:${Math.max(outPct, p.output ? 1.5 : 0).toFixed(1)}%;background:var(--tone-high);" title="Output"></div>
+            </div>
+            <div class="token-grid num">
+              <div class="token-cell">
+                <span class="k">${p.cacheWrite > 0 ? "Input + write" : "Uncached input"}</span>
+                <span class="v">${fmtCompact(p.uncachedInput + p.cacheWrite)}</span>
+              </div>
+              <div class="token-cell">
+                <span class="k">Cached reads</span>
+                <span class="v">${fmtCompact(p.cachedInput)}</span>
+              </div>
+              <div class="token-cell">
+                <span class="k">Output (reason)</span>
+                <span class="v">${fmtCompact(p.output)} <span class="muted" style="font-weight:450;font-size:10.5px;">(${fmtCompact(p.reasoning)})</span></span>
+              </div>
+              <div class="token-cell">
+                <span class="k">Calls · Source</span>
+                <span class="v">${fmtInt(p.calls)} <span class="source-tag">${esc(wk.source)}</span></span>
+              </div>
+            </div>
+          </div>
+        </div>`
+      : `
+        <div class="footer muted" style="font-size:11px;">
+          Personal token tracking applies to Gemini Models only; this group shows the shared pool.
+        </div>`;
+
+    app.innerHTML = `
+      <div class="header">
+        <div>
+          <div class="title">Antigravity usage</div>
+          ${wk.resetLabel ? `<div class="reset-sub num">${esc(wk.resetLabel)}</div>` : ""}
+        </div>
+        <div class="controls">
+          ${groupSwitcher}
+          ${scaleSwitcher}
+          <button class="icon-btn" id="copy-btn" title="Copy summary for friend">${COPY_ICON}<span>Copy</span></button>
+        </div>
+      </div>
+
+      <div class="rows">
+        ${renderBarRow(f, "5-hour", false)}
+        ${renderBarRow(wk, "Weekly", true)}
+      </div>
+
+      ${footerHtml}
+    `;
+
+    app.querySelectorAll("[data-grp]").forEach((b) => {
+      b.onclick = () => { state.group = Number(b.dataset.grp); render(); };
+    });
+    app.querySelectorAll("[data-scale]").forEach((b) => {
+      b.onclick = () => { state.scale = b.dataset.scale; render(); };
+    });
+    const toggle = app.querySelector("#toggle-details");
+    if (toggle) {
+      toggle.onclick = () => { state.details = !state.details; render(); };
+    }
+    const copyBtn = app.querySelector("#copy-btn");
+    if (copyBtn) {
+      copyBtn.onclick = (e) => copyWithFeedback(e.currentTarget, buildShareText(grp.name || "Antigravity", wk));
+    }
+  }
+
+  render();
+  setInterval(render, 30000);
+})();
+</script>
+</body>
+</html>

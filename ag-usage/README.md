@@ -1,14 +1,21 @@
 # AG usage
 
-Antigravity usage for T3 Code: a compact card with the 5-hour and weekly windows.
+Antigravity usage for T3 Code: an interactive card for the 5-hour and weekly quota windows.
 
-Each bar has two layers:
+Each bar splits the shared pool cleanly:
 
-- The pale layer is the shared pool's usage, read from `agy usage --json`.
-- The strong layer is your own share of the pool, estimated from this PC's token history.
-- The black line marks 50% of the pool.
+- **Solid colored segment:** this PC's share (sage below 25%, warm amber 25–45%, muted terracotta 45%+).
+- **Hatched segment:** the rest of the shared pool (`other` users), read from `agy usage --json`.
+- **Empty track & bold `% left`:** remaining pool quota.
+- **Center line & top triangle:** your 50% fair-share boundary and the even-pace marker for elapsed window time.
 
-The strong layer uses a soft green, amber or terracotta tone. The footer breaks down your tokens: input, cached, output, reasoning and calls.
+Interactive controls run client-side in `widget.html` directly from the raw JSON output of `quota.py` / `quota.ps1`:
+
+- **Group switcher** (`Gemini` / `Claude & GPT`) when multiple quota groups are present.
+- **Scale toggle** (`Pool` vs `My 50%` allowance view).
+- **Collapsible token breakdown** showing input, cached reads, cache hit rate, output, reasoning, calls, and data source.
+- **Copy button** to share a compact weekly summary with your teammate.
+- **Live countdown** formatted in your local timezone.
 
 ## Calculation
 

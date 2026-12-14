@@ -6,14 +6,13 @@ Small, self-contained skills for T3 Code and other Agent Skills harnesses.
 
 ### ag-usage
 
-Antigravity usage for T3 Code: a compact card with the 5-hour and weekly windows. Also installable under the descriptive name `antigravity-usage`.
+Antigravity usage for T3 Code: an interactive card with the 5-hour and weekly windows. Also installable under the descriptive name `antigravity-usage`.
 
-- Reads the live quota with `agy usage --json`.
-- Shows the 5-hour and weekly windows.
-- Pale layer: the shared pool's usage.
-- Strong layer: this PC's share, estimated from local T3 token history.
-- Black line: 50% of the pool.
-- Footer: input, cached, output, reasoning and call counts.
+- Reads the live quota with `agy usage --json` and injects raw JSON into a client-side `widget.html` template.
+- Shows the 5-hour and weekly windows with remaining %, live local-time countdown, and even-pace indicator.
+- Solid colored segment: this PC's share, estimated from local T3 token history.
+- Hatched segment: other/shared pool usage, with a 50% fair-share divider.
+- Controls: `Pool` / `My 50%` scale toggle, quota group switcher, one-click Copy summary, and collapsible token breakdown.
 
 The personal share is calibrated with `ag-usage/config.json`. The default weekly pool is 1.536B tokens, so the 50% line is 768M. Change it if you get a better calibration.
 
