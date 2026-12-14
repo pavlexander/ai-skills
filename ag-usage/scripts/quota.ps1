@@ -45,16 +45,21 @@ function Get-T3Home {
 }
 
 $configPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'config.json'
-$WeeklyPoolTokens = 1536000000
-$FiveHourPoolTokens = 45714286
+# Quota is charged in proportion to token cost, so usage is weighed in USD-equivalent
+# (see quota.py). These defaults mirror quota.py.
+$WeeklyPoolUsd = 580.0
+$FiveHourPoolUsd = 130.0
+$Rates = @{ uncachedInput = 3.0; cachedInput = 0.15; cacheWrite = 3.0; output = 15.0 }
 if (Test-Path $configPath) {
-  $config = Get-Content $configPath -Raw | ConvertFrom-Json
-  if ($null -ne $config.weeklyPoolTokens) { $WeeklyPoolTokens = [long]$config.weeklyPoolTokens }
-  if ($null -ne $config.fiveHourPoolTokens) {
-    $FiveHourPoolTokens = [long]$config.fiveHourPoolTokens
-  } else {
-    $FiveHourPoolTokens = [long]([math]::Round($WeeklyPoolTokens * 5 / 168))
-  }
+  try {
+    $config = Get-Content $configPath -Raw | ConvertFrom-Json
+    if ([double]$config.weeklyPoolUsd -gt 0) { $WeeklyPoolUsd = [double]$config.weeklyPoolUsd }
+    if ([double]$config.fiveHourPoolUsd -gt 0) { $FiveHourPoolUsd = [double]$config.fiveHourPoolUsd }
+    foreach ($key in @($Rates.Keys)) {
+      $value = [double]$config.ratesPerMillion.$key
+      if ($value -gt 0) { $Rates[$key] = $value }
+    }
+  } catch { }
 }
 
 function Find-Agy {
@@ -255,11 +260,12 @@ for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
       }
     }
 
-    $capacity = $WeeklyPoolTokens
-    if ($bucket.window -eq '5h') { $capacity = $FiveHourPoolTokens }
+    $capacity = $WeeklyPoolUsd
+    if ($bucket.window -eq '5h') { $capacity = $FiveHourPoolUsd }
 
     $poolUsed = 1 - $remaining
     $personalShare = 0.0
+    $personalEstimate = 0.0
     $personal = [pscustomobject]@{
       tokens        = 0.0
       uncachedInput = 0.0
@@ -269,6 +275,7 @@ for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
       reasoning     = 0.0
       calls         = 0
     }
+    $personalCost = 0.0
     $personalSource = 'none'
     $windowStart = $null
     $windowEnd = $null
@@ -286,9 +293,15 @@ for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
       if ($attributed -contains $groupIndex) {
         $personal = Sum-Window $records (To-Ms $start) (To-Ms $end)
         $personalSource = 'cache'
-        if ($capacity -gt 0) {
-          $personalShare = [math]::Round($personal.tokens / $capacity, 6)
-        }
+        $personalCost = (
+          $personal.uncachedInput * $Rates.uncachedInput +
+          $personal.cachedInput * $Rates.cachedInput +
+          $personal.cacheWrite * $Rates.cacheWrite +
+          $personal.output * $Rates.output
+        ) / 1000000
+        $personalEstimate = $personalCost / $capacity
+        # One PC cannot have used more than the whole pool shows as used.
+        $personalShare = [math]::Round([math]::Min($personalEstimate, $poolUsed), 6)
       }
     }
 
@@ -300,10 +313,13 @@ for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
       resetsAt      = $reset
       windowStart   = $windowStart
       windowEnd     = $windowEnd
-      poolTokens    = $capacity
+      poolUsd       = $capacity
       personalShare = $personalShare
+      personalEstimate = [math]::Round($personalEstimate, 6)
+      personalCapped = ($personalEstimate -gt ($poolUsed + 1e-9))
       personalSource = $personalSource
       personal      = [pscustomobject]@{
+        cost          = [math]::Round($personalCost, 4)
         tokens        = [long]$personal.tokens
         uncachedInput = [long]$personal.uncachedInput
         cachedInput   = [long]$personal.cachedInput
@@ -323,8 +339,9 @@ for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
 
 [pscustomobject]@{
   checkedAt          = (Get-Date).ToUniversalTime().ToString('o')
-  weeklyPoolTokens   = $WeeklyPoolTokens
-  fiveHourPoolTokens = $FiveHourPoolTokens
+  weeklyPoolUsd      = $WeeklyPoolUsd
+  fiveHourPoolUsd    = $FiveHourPoolUsd
+  ratesPerMillion    = $Rates
   usageSource        = if ($null -ne $records) { $records.Count } else { 0 }
   groups             = $groups
 } | ConvertTo-Json -Depth 7

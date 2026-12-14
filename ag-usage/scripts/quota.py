@@ -10,7 +10,15 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-DEFAULT_WEEKLY_POOL_TOKENS = 1_536_000_000
+# Antigravity charges quota in proportion to token cost ("Quota is consumed proportionally to
+# the cost of the tokens"), so a cached token weighs far less than a fresh one. Usage is
+# therefore measured in USD-equivalent cost at these list prices (per million tokens).
+DEFAULT_RATES = {"uncachedInput": 3.0, "cachedInput": 0.15, "cacheWrite": 3.0, "output": 15.0}
+# Pool sizes in the same USD-equivalent unit. The weekly pool is calibrated from one fully used
+# week of two accounts (about $342 + $238). The 5-hour pool is an estimate: it can never be
+# smaller than what one PC alone spent while Google reported the pool less used.
+DEFAULT_WEEKLY_POOL_USD = 580.0
+DEFAULT_FIVE_HOUR_POOL_USD = 130.0
 SUM_KEYS = ("tokens", "uncachedInput", "cachedInput", "cacheWrite", "output", "reasoning")
 SSH_ENV_VARS = ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
 
@@ -59,20 +67,32 @@ def find_agy():
 
 
 def read_config():
-    weekly = DEFAULT_WEEKLY_POOL_TOKENS
-    five_hour = None
+    """Returns (weekly pool USD, 5-hour pool USD, rates). Bad or missing values fall back to defaults."""
+    weekly = DEFAULT_WEEKLY_POOL_USD
+    five_hour = DEFAULT_FIVE_HOUR_POOL_USD
+    rates = dict(DEFAULT_RATES)
     path = Path(__file__).resolve().parent.parent / "config.json"
     try:
         config = json.loads(path.read_text(encoding="utf-8-sig"))
-        value = int(config.get("weeklyPoolTokens", weekly))
-        if value > 0:
-            weekly = value
-        value = int(config.get("fiveHourPoolTokens") or 0)
-        if value > 0:
-            five_hour = value
-    except (OSError, ValueError, TypeError, AttributeError):
-        pass  # missing or malformed config: keep the defaults
-    return weekly, five_hour or round(weekly * 5 / 168)
+    except (OSError, ValueError):
+        return weekly, five_hour, rates
+    if not isinstance(config, dict):
+        return weekly, five_hour, rates
+
+    def positive(value, default):
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return default
+        return value if value > 0 else default
+
+    weekly = positive(config.get("weeklyPoolUsd"), weekly)
+    five_hour = positive(config.get("fiveHourPoolUsd"), five_hour)
+    custom = config.get("ratesPerMillion")
+    if isinstance(custom, dict):
+        for key in rates:
+            rates[key] = positive(custom.get(key), rates[key])
+    return weekly, five_hour, rates
 
 
 _FRACTION = re.compile(r"\.(\d+)")
@@ -104,7 +124,7 @@ def to_iso(moment):
 
 def empty_sum():
     return {"tokens": 0, "uncachedInput": 0, "cachedInput": 0, "cacheWrite": 0,
-            "output": 0, "reasoning": 0, "calls": 0}
+            "output": 0, "reasoning": 0, "calls": 0, "cost": 0.0}
 
 
 def add_usage(total, uncached, cached, cache_write, output, reasoning):
@@ -117,7 +137,11 @@ def add_usage(total, uncached, cached, cache_write, output, reasoning):
     total["calls"] += 1
 
 
-def finish_sum(total):
+def finish_sum(total, rates=None):
+    """Round the token sums and price them: `cost` is the USD-equivalent quota weight."""
+    rates = rates or DEFAULT_RATES
+    cost = sum(total[key] * rates[key] for key in ("uncachedInput", "cachedInput", "cacheWrite", "output"))
+    total["cost"] = round(cost / 1_000_000, 4)
     for key in SUM_KEYS:
         total[key] = int(round(total[key]))
     return total
@@ -206,7 +230,7 @@ def read_ledger(userdata):
     return turns
 
 
-def personal_usage(cache, turns, start, end):
+def personal_usage(cache, turns, start, end, rates=None):
     """This PC's usage in [start, end): the cache, plus ledger turns the cache has not seen yet."""
     total = empty_sum()
     sources = []
@@ -232,7 +256,7 @@ def personal_usage(cache, turns, start, end):
         if added:
             sources.append("t3-events")
 
-    return finish_sum(total), "+".join(sources) or "none"
+    return finish_sum(total, rates), "+".join(sources) or "none"
 
 
 def dig(data, *keys):
@@ -295,7 +319,7 @@ def run_agy(exe):
 
 
 def main():
-    weekly_pool, five_hour_pool = read_config()
+    weekly_pool, five_hour_pool, rates = read_config()
     exe = find_agy()
     if not exe:
         fail("agy not found. Install Antigravity or enable the Antigravity provider in T3 Code.")
@@ -328,9 +352,10 @@ def main():
             reset = bucket.get("reset_time")
             capacity = five_hour_pool if five else weekly_pool
 
-            personal = finish_sum(empty_sum())
+            used = 1 - remaining
+            personal = finish_sum(empty_sum(), rates)
             personal_source = "none"
-            personal_share = 0.0
+            personal_share = estimate = 0.0
             window_start = window_end = None
 
             if not disabled:
@@ -338,19 +363,23 @@ def main():
                 start = end - (timedelta(hours=5) if five else timedelta(days=7))
                 window_start, window_end = to_iso(start), to_iso(end)
                 if index in attributed:
-                    personal, personal_source = personal_usage(cache, turns, start, end)
-                    personal_share = round(personal["tokens"] / capacity, 6) if capacity > 0 else 0.0
+                    personal, personal_source = personal_usage(cache, turns, start, end, rates)
+                    estimate = personal["cost"] / capacity
+                    # One PC cannot have used more than the whole pool shows as used.
+                    personal_share = round(min(estimate, used), 6)
 
             windows.append({
                 "window": bucket.get("window", ""),
                 "remaining": remaining,
-                "used": 1 - remaining,
+                "used": used,
                 "disabled": disabled,
                 "resetsAt": reset,
                 "windowStart": window_start,
                 "windowEnd": window_end,
-                "poolTokens": capacity,
+                "poolUsd": capacity,
                 "personalShare": personal_share,
+                "personalEstimate": round(estimate, 6),
+                "personalCapped": estimate > used + 1e-9,
                 "personalSource": personal_source,
                 "personal": personal,
             })
@@ -358,8 +387,9 @@ def main():
 
     print(json.dumps({
         "checkedAt": to_iso(now),
-        "weeklyPoolTokens": weekly_pool,
-        "fiveHourPoolTokens": five_hour_pool,
+        "weeklyPoolUsd": weekly_pool,
+        "fiveHourPoolUsd": five_hour_pool,
+        "ratesPerMillion": rates,
         "usageSource": len(cache["records"]) if cache is not None else 0,
         "groups": groups,
     }))

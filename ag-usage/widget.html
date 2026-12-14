@@ -427,6 +427,12 @@
     return String(Math.round(v));
   };
   const fmtInt = (n) => Math.round(Number(n) || 0).toLocaleString();
+  // Quota is charged by token cost, so "you" and the 50% cap are shown as USD-equivalent
+  // (list price) rather than raw tokens, where a cached token would count as much as a fresh one.
+  const fmtUsd = (n) => {
+    const v = Math.max(0, Number(n) || 0);
+    return "≈$" + (v >= 100 ? Math.round(v).toString() : v >= 1 ? v.toFixed(1) : v.toFixed(2));
+  };
 
   function toneFor(share) {
     if (share < 0.25) return "var(--tone-safe)";
@@ -470,7 +476,7 @@
     return `Reset ${day} ${hhmm}`;
   }
 
-  function emptyWindow(kind, poolTokens) {
+  function emptyWindow(kind, poolUsd) {
     return {
       window: kind,
       remaining: 1,
@@ -479,7 +485,7 @@
       resetsAt: null,
       windowStart: null,
       windowEnd: null,
-      poolTokens: poolTokens || 1,
+      poolUsd: poolUsd || 1,
       personalShare: 0,
       personalSource: "none",
       personal: { tokens: 0, uncachedInput: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, calls: 0 }
@@ -488,7 +494,7 @@
 
   function computeWindow(raw, checkedMs, liveNowMs, groupHasPersonal) {
     if (!raw) return null;
-    const poolTokens = Number(raw.poolTokens) || 1;
+    const poolUsd = Number(raw.poolUsd) || 1;
     const used = clamp(Number(raw.used) || 0, 0, 1);
     const left = clamp(raw.remaining != null ? Number(raw.remaining) : 1 - used, 0, 1);
     const p = raw.personal || { tokens: 0, uncachedInput: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, calls: 0 };
@@ -497,12 +503,14 @@
     const hasPersonal = groupHasPersonal && raw.personalSource !== "none";
     const youBar = hasPersonal ? clamp(Math.min(share, used), 0, 1) : 0;
     const otherBar = clamp(used - youBar, 0, 1);
-    const halfTokens = poolTokens / 2;
-    const diffHalf = Math.abs(tokens - halfTokens);
+    const halfUsd = poolUsd / 2;
+    // The script already caps `share` at the pool's reported usage, so everything shown stays consistent.
+    const youUsd = share * poolUsd;
+    const diffHalf = Math.abs(share - 0.5) * poolUsd;
     const overHalf = share >= 0.5;
     const halfPill = overHalf
-      ? `+${fmtMOnly(diffHalf)} over half`
-      : `${fmtMOnly(diffHalf)} under half`;
+      ? `+${fmtUsd(diffHalf)} over half`
+      : `${fmtUsd(diffHalf)} under half`;
 
     let elapsedFrac = null;
     let paceText = "";
@@ -538,14 +546,15 @@
       otherBar,
       tone: hasPersonal ? toneFor(share) : "var(--sub)",
       tokens,
-      poolTokens,
-      halfTokens,
+      poolUsd,
+      halfUsd,
+      youUsd,
       halfPill,
       elapsedFrac,
       paceText,
       resetLabel: fmtResetLabel(raw.resetsAt, liveNowMs),
       countdown,
-      source: String(raw.personalSource || "none"),
+      source: String(raw.personalSource || "none") + (raw.personalCapped ? " · capped" : ""),
       personal: {
         tokens,
         uncachedInput: Number(p.uncachedInput) || 0,
@@ -566,7 +575,7 @@
       `Pool: ${fmtPct(wk.used)} used · ${fmtPct(wk.left)} left`
     ];
     if (wk.hasPersonal) {
-      lines.push(`Me: ${fmtMOnly(wk.tokens)} (${fmtPct(wk.share)} of pool · ${wk.halfPill})`);
+      lines.push(`Me: ${fmtPct(wk.share)} of pool (${fmtUsd(wk.youUsd)} of ${fmtUsd(wk.halfUsd)} cap) · ${wk.halfPill} · ${fmtMOnly(wk.tokens)} tokens`);
       const writePart = p.cacheWrite > 0 ? ` · ${fmtMOnly(p.cacheWrite)} cache write` : "";
       lines.push(
         `Breakdown: ${fmtMOnly(p.uncachedInput)} input · ${fmtMOnly(p.cachedInput)} cached${writePart} · ${fmtMOnly(p.output)} output (${fmtMOnly(p.reasoning)} reasoning) · ${fmtInt(p.calls)} calls`
@@ -892,7 +901,7 @@
         ctx.fill();
         lx += 12;
         ctx.fillStyle = t.sub;
-        const lbl = `You ${fmtMOnly(w.tokens)}`;
+        const lbl = `You ${fmtUsd(w.youUsd)}`;
         ctx.fillText(lbl, lx, legY);
         lx += ctx.measureText(lbl).width + 14;
       }
@@ -910,7 +919,7 @@
         lx += ctx.measureText(lbl).width + 14;
       } else {
         ctx.fillStyle = t.sub;
-        const lbl = `Cap ${fmtMOnly(w.halfTokens)}`;
+        const lbl = `Cap ${fmtUsd(w.halfUsd)}`;
         ctx.fillText(lbl, lx, legY);
         lx += ctx.measureText(lbl).width + 14;
       }
@@ -1069,7 +1078,7 @@
     const groupHasPersonal = wins.some((w) => w && w.personalSource && w.personalSource !== "none");
 
     const wkRaw = wins.find((w) => w && w.window === "weekly")
-      || emptyWindow("weekly", DATA.weeklyPoolTokens);
+      || emptyWindow("weekly", DATA.weeklyPoolUsd);
     const fRaw = wins.find((w) => w && w.window === "5h") || null;
 
     const wk = computeWindow(wkRaw, checkedMs, liveNowMs, groupHasPersonal);
@@ -1099,7 +1108,7 @@
       const youMin = youW > 0 && youW < 1.2 ? "min-width: 4px;" : "";
       const paceLeft = !isHalf && w.elapsedFrac != null ? (w.elapsedFrac * 100).toFixed(1) : null;
       const barTooltip = w.hasPersonal
-        ? `You: ${fmtPct(w.share)} (${fmtMOnly(w.tokens)}) | Other: ${fmtPct(w.otherBar)} | Left: ${fmtPct(w.left)}`
+        ? `You: ${fmtPct(w.share)} (${fmtUsd(w.youUsd)}) | Other: ${fmtPct(w.otherBar)} | Left: ${fmtPct(w.left)}`
         : `Pool used: ${fmtPct(w.used)} | Left: ${fmtPct(w.left)}`;
 
       return `
@@ -1131,8 +1140,8 @@
           </div>
           <div class="legend num">
             <div class="legend-items">
-              ${w.hasPersonal ? `<span class="legend-item"><span class="dot" style="background:var(--tone);"></span>You ${fmtMOnly(w.tokens)}</span>` : ""}
-              ${!isHalf ? `<span class="legend-item"><span class="swatch-other"></span>${w.hasPersonal ? "Other" : "Pool"} ${fmtPct(w.otherBar)}</span>` : `<span class="legend-item muted">Cap ${fmtMOnly(w.halfTokens)}</span>`}
+              ${w.hasPersonal ? `<span class="legend-item"><span class="dot" style="background:var(--tone);"></span>You ${fmtUsd(w.youUsd)}</span>` : ""}
+              ${!isHalf ? `<span class="legend-item"><span class="swatch-other"></span>${w.hasPersonal ? "Other" : "Pool"} ${fmtPct(w.otherBar)}</span>` : `<span class="legend-item muted">Cap ${fmtUsd(w.halfUsd)}</span>`}
               ${w.hasPersonal ? `<span class="legend-item muted">Pool ${fmtPct(w.used)} used</span>` : `<span class="legend-item muted">Pool only</span>`}
             </div>
             ${isHero && w.hasPersonal ? `<span class="pill pill-tone">${esc(w.halfPill)}</span>` : ""}
@@ -1154,8 +1163,8 @@
 
     const scaleSwitcher = groupHasPersonal
       ? `<div class="seg-ctrl" title="Switch bar scale">
-          <button class="seg-btn ${!isHalf ? "active" : ""}" data-scale="pool">Pool</button>
-          <button class="seg-btn ${isHalf ? "active" : ""}" data-scale="half">My 50%</button>
+          <button class="seg-btn ${!isHalf ? "active" : ""}" data-scale="pool" title="Whole shared pool: your slice, other users' slice, and what is left. The line marks 50%.">Pool</button>
+          <button class="seg-btn ${isHalf ? "active" : ""}" data-scale="half" title="Your own allowance: the bar is your half (50%) of the pool, so full width means you used all of your half.">My 50%</button>
         </div>`
       : "";
 
