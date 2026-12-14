@@ -35,6 +35,7 @@ The 5-hour pool defaults to one week's even pace: `weeklyPoolTokens * 5 / 168`.
 
 - T3 Code with the Antigravity provider signed in. The skill reads quota with `agy usage --json`.
 - Windows uses `scripts/quota.ps1`; macOS and Linux use `scripts/quota.py`.
+- When Python is installed, Windows uses `quota.py` too, so it can read T3's fresh provider-turn ledger. Without Python it falls back to the usage cache; open T3's Usage page once to refresh that cache.
 
 ## Install
 

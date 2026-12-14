@@ -16,6 +16,8 @@ Run the script from this skill's directory.
 
 The script prints JSON. If it prints an `error`, report that error instead of drawing.
 
+Each window has a `personalSource`. `t3-events` comes from T3's fresh local provider-turn ledger. `cache` comes from the older Antigravity usage cache; if a cache number looks stale, open T3's Usage page once and rerun.
+
 ## Pick the values
 
 - Use the group named `Gemini Models`. If it is absent, use the first group.

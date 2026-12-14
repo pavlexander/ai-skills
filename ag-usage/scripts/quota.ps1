@@ -1,5 +1,18 @@
 $ErrorActionPreference = 'Stop'
 
+# Prefer the Python reader when it is available: it can read T3's fresh
+# provider-turn ledger instead of waiting for the usage cache to refresh.
+$python = Get-Command python.exe -ErrorAction SilentlyContinue
+if (-not $python) { $python = Get-Command python -ErrorAction SilentlyContinue }
+$quotaPy = Join-Path $PSScriptRoot 'quota.py'
+if ($python -and (Test-Path -LiteralPath $quotaPy)) {
+  $pythonOutput = & $python.Source $quotaPy 2>$null
+  if ($LASTEXITCODE -eq 0 -and $pythonOutput) {
+    $pythonOutput
+    exit 0
+  }
+}
+
 $configPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'config.json'
 $WeeklyPoolTokens = 1536000000
 $FiveHourPoolTokens = 45714286

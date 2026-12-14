@@ -3,6 +3,7 @@ import glob
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 from datetime import datetime, timedelta, timezone
 
@@ -123,6 +124,62 @@ def sum_window(records, start, end):
     return result
 
 
+def read_event_usage(start, end):
+    """Read T3's own provider-turn ledger, which is fresher than the usage cache."""
+    path = os.path.expanduser("~/.t3/userdata/statev2.sqlite")
+    if not os.path.exists(path):
+        return None
+
+    try:
+        connection = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+        rows = connection.execute(
+            "SELECT provider_turn_id, status, started_at, completed_at, payload_json "
+            "FROM orchestration_v2_projection_provider_turns"
+        ).fetchall()
+        connection.close()
+    except Exception:
+        return None
+
+    result = empty_sum()
+    seen = set()
+    for turn_id, status, started_at, completed_at, payload in rows:
+        if turn_id in seen or status != "completed":
+            continue
+        seen.add(turn_id)
+
+        try:
+            data = json.loads(payload)
+        except Exception:
+            continue
+
+        usage = data.get("turnTokenUsage")
+        if not isinstance(usage, dict):
+            continue
+
+        when = completed_at or started_at
+        if not when:
+            continue
+        moment = parse_time(when)
+        if moment is None or not (start <= moment < end):
+            continue
+
+        models = usage.get("models") or [data.get("model") or ""]
+        if not any(str(model).startswith("gemini") for model in models):
+            continue
+
+        result["uncachedInput"] += usage.get("inputTokens", 0) or 0
+        result["cachedInput"] += usage.get("cachedInputTokens", 0) or 0
+        result["cacheWrite"] += usage.get("cacheCreationTokens", 0) or 0
+        result["output"] += usage.get("outputTokens", 0) or 0
+        result["reasoning"] += usage.get("reasoningTokens", 0) or 0
+        result["calls"] += 1
+
+    result["tokens"] = result["uncachedInput"] + result["cachedInput"] + result["cacheWrite"] + result["output"]
+    for key in ("tokens", "uncachedInput", "cachedInput", "cacheWrite", "output", "reasoning"):
+        result[key] = int(result[key])
+    return result
+
+
 def main():
     weekly_pool, five_hour_pool = read_config()
     exe = find_agy()
@@ -166,6 +223,7 @@ def main():
 
             personal = empty_sum()
             personal_share = 0.0
+            personal_source = "none"
             window_start = None
             window_end = None
 
@@ -174,7 +232,16 @@ def main():
                 window_start_dt = window_end_dt - (timedelta(hours=5) if bucket.get("window") == "5h" else timedelta(days=7))
                 window_start = window_start_dt.isoformat().replace("+00:00", "Z")
                 window_end = window_end_dt.isoformat().replace("+00:00", "Z")
-                personal = sum_window(records, window_start_dt, window_end_dt)
+
+                cache_personal = sum_window(records, window_start_dt, window_end_dt)
+                event_personal = read_event_usage(window_start_dt, window_end_dt)
+                if event_personal is not None and event_personal["tokens"] > cache_personal["tokens"]:
+                    personal = event_personal
+                    personal_source = "t3-events"
+                else:
+                    personal = cache_personal
+                    personal_source = "cache"
+
                 if capacity > 0:
                     personal_share = round(personal["tokens"] / capacity, 6)
 
@@ -188,6 +255,7 @@ def main():
                 "windowEnd": window_end,
                 "poolTokens": capacity,
                 "personalShare": personal_share,
+                "personalSource": personal_source,
                 "personal": personal,
             })
         groups.append({"name": group.get("name", ""), "windows": windows})
