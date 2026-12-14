@@ -493,9 +493,13 @@
     const left = clamp(raw.remaining != null ? Number(raw.remaining) : 1 - used, 0, 1);
     const p = raw.personal || { tokens: 0, uncachedInput: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, calls: 0 };
     const tokens = Number(p.tokens) || 0;
-    const share = Math.max(0, Number(raw.personalShare) || 0);
+    const shareRaw = Math.max(0, Number(raw.personalShare) || 0);
     const hasPersonal = groupHasPersonal && raw.personalSource !== "none";
-    const youBar = hasPersonal ? clamp(Math.min(share, used), 0, 1) : 0;
+    // One PC cannot have used more than the whole pool shows as used, so the share is capped there.
+    // Every view (Pool bar, My 50% bar, % labels, tone) uses this same capped value.
+    const share = hasPersonal ? Math.min(shareRaw, used) : shareRaw;
+    const capped = hasPersonal && shareRaw > used + 1e-9;
+    const youBar = hasPersonal ? clamp(share, 0, 1) : 0;
     const otherBar = clamp(used - youBar, 0, 1);
     const halfTokens = poolTokens / 2;
     const diffHalf = Math.abs(tokens - halfTokens);
@@ -545,7 +549,7 @@
       paceText,
       resetLabel: fmtResetLabel(raw.resetsAt, liveNowMs),
       countdown,
-      source: String(raw.personalSource || "none"),
+      source: String(raw.personalSource || "none") + (capped ? " · capped" : ""),
       personal: {
         tokens,
         uncachedInput: Number(p.uncachedInput) || 0,
@@ -1154,8 +1158,8 @@
 
     const scaleSwitcher = groupHasPersonal
       ? `<div class="seg-ctrl" title="Switch bar scale">
-          <button class="seg-btn ${!isHalf ? "active" : ""}" data-scale="pool">Pool</button>
-          <button class="seg-btn ${isHalf ? "active" : ""}" data-scale="half">My 50%</button>
+          <button class="seg-btn ${!isHalf ? "active" : ""}" data-scale="pool" title="Whole shared pool: your slice, other users' slice, and what is left. The line marks 50%.">Pool</button>
+          <button class="seg-btn ${isHalf ? "active" : ""}" data-scale="half" title="Your own allowance: the bar is your half (50%) of the pool, so full width means you used all of your half.">My 50%</button>
         </div>`
       : "";
 
