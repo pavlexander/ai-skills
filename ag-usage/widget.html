@@ -482,8 +482,16 @@
       poolTokens: poolTokens || 1,
       personalShare: 0,
       personalSource: "none",
-      personal: { tokens: 0, uncachedInput: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, calls: 0 }
+      personal: { tokens: 0, uncachedInput: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, calls: 0, turns: 0 }
     };
+  }
+
+  // Grey part of the bar: pool usage not counted on this PC. It is not necessarily another person.
+  const REST_LABEL = "Others/untracked";
+  const REST_HELP = "Pool usage not counted on this PC: other people sharing the pool, your other devices, and anything this PC could not track.";
+
+  function fmtCalls(p) {
+    return `${fmtInt(p.calls)} calls${p.turns > 0 ? ` + ${fmtInt(p.turns)} turns` : ""}`;
   }
 
   function computeWindow(raw, checkedMs, liveNowMs, groupHasPersonal) {
@@ -495,6 +503,16 @@
     const tokens = Number(p.tokens) || 0;
     const shareRaw = Math.max(0, Number(raw.personalShare) || 0);
     const hasPersonal = groupHasPersonal && raw.personalSource !== "none";
+    const skipped = raw.skippedTurns == null ? null : Math.max(0, Number(raw.skippedTurns) || 0);
+    // Turns without usage data (or a cache-only read) mean the real share is at least this much.
+    const lowerBound = hasPersonal && !!raw.personalLowerBound;
+    const sharePrefix = lowerBound ? "≥" : "";
+    let note = "";
+    if (lowerBound) {
+      note = skipped > 0
+        ? `${fmtInt(skipped)} turn${skipped === 1 ? "" : "s"} had no usage data, so your share is a lower bound`
+        : "Only T3's usage cache could be read (as fresh as its last scan), so your share is a lower bound";
+    }
     // One PC cannot have used more than the whole pool shows as used, so the share is capped there.
     // Every view (Pool bar, My 50% bar, % labels, tone) uses this same capped value.
     const share = hasPersonal ? Math.min(shareRaw, used) : shareRaw;
@@ -549,7 +567,13 @@
       paceText,
       resetLabel: fmtResetLabel(raw.resetsAt, liveNowMs),
       countdown,
-      source: String(raw.personalSource || "none") + (capped ? " · capped" : ""),
+      lowerBound,
+      sharePrefix,
+      skipped,
+      note,
+      source: String(raw.personalSource || "none")
+        + (skipped > 0 ? ` · ${fmtInt(skipped)} untracked` : "")
+        + (capped ? " · capped" : ""),
       personal: {
         tokens,
         uncachedInput: Number(p.uncachedInput) || 0,
@@ -557,7 +581,8 @@
         cacheWrite: Number(p.cacheWrite) || 0,
         output: Number(p.output) || 0,
         reasoning: Number(p.reasoning) || 0,
-        calls: Number(p.calls) || 0
+        calls: Number(p.calls) || 0,
+        turns: Number(p.turns) || 0
       },
       cacheRate
     };
@@ -570,11 +595,13 @@
       `Pool: ${fmtPct(wk.used)} used · ${fmtPct(wk.left)} left`
     ];
     if (wk.hasPersonal) {
-      lines.push(`Me: ${fmtMOnly(wk.tokens)} (${fmtPct(wk.share)} of pool · ${wk.halfPill})`);
+      lines.push(`Me: ${fmtMOnly(wk.tokens)} (${wk.sharePrefix}${fmtPct(wk.share)} of pool · ${wk.halfPill})`);
+      lines.push(`${REST_LABEL}: ${fmtPct(wk.otherBar)} of pool (anyone else sharing it, plus usage this PC could not track)`);
       const writePart = p.cacheWrite > 0 ? ` · ${fmtMOnly(p.cacheWrite)} cache write` : "";
       lines.push(
-        `Breakdown: ${fmtMOnly(p.uncachedInput)} input · ${fmtMOnly(p.cachedInput)} cached${writePart} · ${fmtMOnly(p.output)} output (${fmtMOnly(p.reasoning)} reasoning) · ${fmtInt(p.calls)} calls`
+        `Breakdown: ${fmtMOnly(p.uncachedInput)} input · ${fmtMOnly(p.cachedInput)} cached${writePart} · ${fmtMOnly(p.output)} output (${fmtMOnly(p.reasoning)} reasoning) · ${fmtCalls(p)}`
       );
+      if (wk.note) lines.push(`Note: ${wk.note}.`);
     }
     return lines.join("\n");
   }
@@ -724,6 +751,7 @@
     if (f) H += (f.disabled ? 50 : 66) + 16;
     H += 72; // weekly row
     H += 14 + 30; // footer top rule + summary row
+    if (wk.hasPersonal && wk.note) H += 18;
     if (wk.hasPersonal && detailsOpen) H += 64;
     H += pad;
 
@@ -822,7 +850,7 @@
       const leftStr = `${fmtPct(w.left)} left`;
       const sepStr = "  ·  ";
       const shareStr = w.hasPersonal
-        ? (isHalf ? `${fmtPct(w.share * 2)} of half` : `${fmtPct(w.share)} yours`)
+        ? (isHalf ? `${w.sharePrefix}${fmtPct(w.share * 2)} of half` : `${w.sharePrefix}${fmtPct(w.share)} yours`)
         : `${fmtPct(w.used)} used`;
 
       ctx.textAlign = "right";
@@ -909,7 +937,7 @@
         ctx.strokeRect(lx + 0.35, legY - 3.15, 6.3, 6.3);
         lx += 12;
         ctx.fillStyle = t.sub;
-        const lbl = `${w.hasPersonal ? "Other" : "Pool"} ${fmtPct(w.otherBar)}`;
+        const lbl = `${w.hasPersonal ? REST_LABEL : "Pool"} ${fmtPct(w.otherBar)}`;
         ctx.fillText(lbl, lx, legY);
         lx += ctx.measureText(lbl).width + 14;
       } else {
@@ -955,11 +983,19 @@
         [fmtInt(p.calls), true],
         [" calls", false]
       ];
+      if (p.turns > 0) parts.push([" + ", false], [fmtInt(p.turns), true], [" turns", false]);
       for (const [txt, bold] of parts) {
         ctx.font = `${bold ? "620" : "450"} 11.5px ${t.fontSans}`;
         ctx.fillStyle = bold ? t.ink : t.sub;
         ctx.fillText(txt, fx, y + 4);
         fx += ctx.measureText(txt).width;
+      }
+
+      if (wk.note) {
+        y += 18;
+        ctx.font = `450 11px ${t.fontSans}`;
+        ctx.fillStyle = t.sub;
+        ctx.fillText(`${wk.note}.`, pad, y + 4);
       }
 
       if (detailsOpen) {
@@ -1000,7 +1036,7 @@
           [p.cacheWrite > 0 ? "Input + write" : "Uncached input", fmtCompact(p.uncachedInput + p.cacheWrite), "", false],
           ["Cached reads", fmtCompact(p.cachedInput), "", false],
           ["Output (reason)", fmtCompact(p.output), ` (${fmtCompact(p.reasoning)})`, false],
-          ["Calls · Source", fmtInt(p.calls), ` ${wk.source}`, true]
+          ["Calls · Source", fmtInt(p.calls + p.turns), ` ${wk.source}`, true]
         ];
         const colW = innerW / 4;
         cells.forEach(([k, main, sub, isMono], i) => {
@@ -1022,7 +1058,7 @@
     } else {
       ctx.font = `450 11.5px ${t.fontSans}`;
       ctx.fillStyle = t.sub;
-      ctx.fillText("Personal token tracking applies to Gemini Models only; this group shows the shared pool.", pad, y + 4);
+      ctx.fillText("No local usage was found for this group; it shows the shared pool.", pad, y + 4);
     }
 
     return canvas;
@@ -1103,7 +1139,7 @@
       const youMin = youW > 0 && youW < 1.2 ? "min-width: 4px;" : "";
       const paceLeft = !isHalf && w.elapsedFrac != null ? (w.elapsedFrac * 100).toFixed(1) : null;
       const barTooltip = w.hasPersonal
-        ? `You: ${fmtPct(w.share)} (${fmtMOnly(w.tokens)}) | Other: ${fmtPct(w.otherBar)} | Left: ${fmtPct(w.left)}`
+        ? `You: ${w.sharePrefix}${fmtPct(w.share)} (${fmtMOnly(w.tokens)}) | ${REST_LABEL}: ${fmtPct(w.otherBar)} | Left: ${fmtPct(w.left)}${w.note ? ` | ${w.note}` : ""}`
         : `Pool used: ${fmtPct(w.used)} | Left: ${fmtPct(w.left)}`;
 
       return `
@@ -1116,7 +1152,7 @@
             </span>
             <span class="right-stat num">
               ${w.hasPersonal ? `
-                <span style="color:var(--tone);font-weight:700;">${isHalf ? fmtPct(w.share * 2) + " of half" : fmtPct(w.share) + " yours"}</span>
+                <span style="color:var(--tone);font-weight:700;"${w.note ? ` title="${esc(w.note)}"` : ""}>${isHalf ? w.sharePrefix + fmtPct(w.share * 2) + " of half" : w.sharePrefix + fmtPct(w.share) + " yours"}</span>
                 <span class="muted">·</span>
               ` : `
                 <span class="muted">${fmtPct(w.used)} used</span>
@@ -1136,7 +1172,7 @@
           <div class="legend num">
             <div class="legend-items">
               ${w.hasPersonal ? `<span class="legend-item"><span class="dot" style="background:var(--tone);"></span>You ${fmtMOnly(w.tokens)}</span>` : ""}
-              ${!isHalf ? `<span class="legend-item"><span class="swatch-other"></span>${w.hasPersonal ? "Other" : "Pool"} ${fmtPct(w.otherBar)}</span>` : `<span class="legend-item muted">Cap ${fmtMOnly(w.halfTokens)}</span>`}
+              ${!isHalf ? `<span class="legend-item"${w.hasPersonal ? ` title="${esc(REST_HELP)}"` : ""}><span class="swatch-other"></span>${w.hasPersonal ? REST_LABEL : "Pool"} ${fmtPct(w.otherBar)}</span>` : `<span class="legend-item muted">Cap ${fmtMOnly(w.halfTokens)}</span>`}
               ${w.hasPersonal ? `<span class="legend-item muted">Pool ${fmtPct(w.used)} used</span>` : `<span class="legend-item muted">Pool only</span>`}
             </div>
             ${isHero && w.hasPersonal ? `<span class="pill pill-tone">${esc(w.halfPill)}</span>` : ""}
@@ -1158,7 +1194,7 @@
 
     const scaleSwitcher = groupHasPersonal
       ? `<div class="seg-ctrl" title="Switch bar scale">
-          <button class="seg-btn ${!isHalf ? "active" : ""}" data-scale="pool" title="Whole shared pool: your slice, other users' slice, and what is left. The line marks 50%.">Pool</button>
+          <button class="seg-btn ${!isHalf ? "active" : ""}" data-scale="pool" title="Whole shared pool: your slice, the rest of the used pool (others sharing it plus anything this PC could not track), and what is left. The line marks 50%.">Pool</button>
           <button class="seg-btn ${isHalf ? "active" : ""}" data-scale="half" title="Your own allowance: the bar is your half (50%) of the pool, so full width means you used all of your half.">My 50%</button>
         </div>`
       : "";
@@ -1167,9 +1203,10 @@
       ? `
         <div class="footer">
           <button class="drawer-toggle num" id="toggle-details" aria-expanded="${state.details}">
-            <span><b>${fmtMOnly(p.tokens)}</b> tokens · <b>${(wk.cacheRate * 100).toFixed(0)}%</b> cached · <b>${fmtInt(p.calls)}</b> calls</span>
+            <span><b>${fmtMOnly(p.tokens)}</b> tokens · <b>${(wk.cacheRate * 100).toFixed(0)}%</b> cached · <b>${fmtInt(p.calls)}</b> calls${p.turns > 0 ? ` + <b>${fmtInt(p.turns)}</b> turns` : ""}</span>
             <span>${state.details ? "Hide breakdown ▴" : "Token breakdown ▾"}</span>
           </button>
+          ${wk.note ? `<div class="muted" style="font-size:11px;margin-top:4px;">${esc(wk.note)}.</div>` : ""}
           <div class="details ${state.details ? "open" : ""}">
             <div class="token-strip">
               <div style="width:${caPct.toFixed(1)}%;background:var(--tone-safe);opacity:.72;" title="Cached reads"></div>
@@ -1191,14 +1228,14 @@
               </div>
               <div class="token-cell">
                 <span class="k">Calls · Source</span>
-                <span class="v">${fmtInt(p.calls)} <span class="source-tag">${esc(wk.source)}</span></span>
+                <span class="v" title="${esc(fmtCalls(p))}">${fmtInt(p.calls + p.turns)} <span class="source-tag">${esc(wk.source)}</span></span>
               </div>
             </div>
           </div>
         </div>`
       : `
         <div class="footer muted" style="font-size:11px;">
-          Personal token tracking applies to Gemini Models only; this group shows the shared pool.
+          No local usage was found for this group; it shows the shared pool.
         </div>`;
 
     app.innerHTML = `
