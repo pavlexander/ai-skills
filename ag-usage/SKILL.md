@@ -1,13 +1,13 @@
 ---
 name: ag-usage
-description: Show Antigravity quota as an interactive usage card (5-hour and weekly) with your share, shared pool usage, remaining %, pace, and a 50% marker. Use when asked for Antigravity usage, quota, limits, or usage bars.
+description: Show Antigravity quota as an interactive usage card (5-hour and weekly) with your cost-weighted share, shared pool usage, remaining %, pace, and a 50% marker. Use when asked for Antigravity usage, quota, limits, or usage bars.
 ---
 
 # AG usage card
 
 Render the interactive Antigravity usage card using the static `widget.html` template beside this `SKILL.md`. All formatting, percentages, local reset times, live countdowns, even-pace markers, and controls run client-side in `widget.html` directly from the raw JSON returned by the quota script.
 
-Do not modify the quota JSON, recalculate numbers, or rewrite the HTML by hand.
+Do not modify the quota JSON, recalculate numbers, or rewrite the HTML by hand. The share is cost-weighted (list-price $ equivalents, from `ratesPerMillion` and the pool sizes in `config.json`), not a raw token ratio; see `README.md#calibration`.
 
 ## 1. Collect quota and build the card file
 

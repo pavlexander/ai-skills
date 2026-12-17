@@ -4,7 +4,7 @@ Antigravity usage for T3 Code: an interactive card for the 5-hour and weekly quo
 
 Each bar splits the shared pool:
 
-- **Solid colored segment:** this PC's share (sage below 25%, warm amber 25–45%, muted terracotta 45%+).
+- **Solid colored segment:** this PC's cost-weighted share (sage below 25%, warm amber 25–45%, muted terracotta 45%+).
 - **Hatched segment, "Others/untracked":** the pool's used % (from `agy usage --json`) minus this PC's share. That covers other people sharing the pool, your other devices, and any usage this PC could not track. It is not necessarily one other person.
 - **Empty track & bold `% left`:** remaining pool quota.
 - **Center line & top triangle:** your 50% fair-share boundary and the even-pace marker for elapsed window time.
@@ -20,9 +20,16 @@ Interactive controls run client-side in `widget.html` directly from the raw JSON
 
 ## Calculation
 
-Total tokens are `uncached input + cached input + cache write + output`. Your share is `total tokens / pool tokens`, one token counting as one token. Cached input (usually more than 90% of the total) counts the same as fresh input or output. Antigravity's quota may well weigh cached tokens less, but the local data cannot tell raw-token and cost weighting apart: both fit the pool readings equally well.
+Antigravity drains its quota by token **cost**, not by token count. So your share is cost-weighted:
 
-Reasoning is a subset of output, so it is shown separately and not added to the total. This matches the number T3 uses.
+```
+cost  = (uncached input × $3 + cached input × $0.09 + cache write × $3 + output × $15) / 1,000,000
+share = cost / pool          (weekly pool $480, 5-hour pool $480 / 3.45 ≈ $139)
+```
+
+The `$` amounts are list-price equivalents ("cost units"), not money anyone is billed. A cached token is nearly free, and an output token weighs about five fresh input tokens. Reasoning is a subset of output, so it is not priced again.
+
+The card shows the share, `You $…`, the `Cap $…` of the My 50% view and the over/under-half pill in these cost units. The share is capped at the pool's used % in every view. The token breakdown stays in plain tokens: total tokens are `uncached input + cached input + cache write + output` (reasoning shown separately), the number T3 uses. `quota.py` reports both: `personal.cost` and `personalShare` next to the raw token fields.
 
 ## Where your numbers come from
 
@@ -52,24 +59,40 @@ Reading Windows files over `/mnt/c` is slow, so expect 10–20 seconds.
 
 ## Calibration
 
-The pool sizes are in `config.json`:
+The weights and pool sizes were measured in December 2026 with controlled runs on `gemini-4-neon-medium`, the other user paused, reading the pool with `agy usage --json`:
+
+- 60 conversations with 2.88M fresh input tokens and almost no output moved the weekly pool 1.82% (5-hour: 6.28%). That fits $3/M against a ~$480 weekly pool. Counting raw tokens predicted 0.19%.
+- ~320k output tokens (plus 141k fresh) moved it about 1.5%: output weighs about 3.5–8× a fresh token. $15/M (5×, the list-price ratio) is used, so output weights are only good to about ±40%.
+- 7.95M cached reads moved it by less than the reading noise: at most ~0.05× a fresh token. $0.09/M (0.03×) is an upper-bound estimate that also makes two real cards add up.
+- The 5-hour bucket moved 3.45× as much as the weekly one for the same spend, so the 5-hour pool is weekly / 3.45.
+- Check against two real cards taken together (pool 59.8% used): the weights give 40% + 20% ≈ 60%, with one user about 2× the other, as observed. Raw tokens said 32.6% + 28.0%.
+
+Only the Neon model was tested. Other models may drain the pool at other rates. Readings flap by about ±0.4% after heavy use.
+
+### Recalibrate
+
+Everything is in `config.json`. A `null` (or missing) value uses the built-in calibration above:
 
 ```json
 {
-  "weeklyPoolTokens": 1536000000
+  "weeklyPoolUsd": null,
+  "fiveHourPoolUsd": null,
+  "ratesPerMillion": { "uncachedInput": null, "cachedInput": null, "cacheWrite": null, "output": null }
 }
 ```
 
-- **Weekly pool:** 1.536B tokens by default, so the 50% line is 768M. It was estimated from both PCs' combined usage in one week. At that time, usage from turns without usage data was not counted, so the true pool may be larger.
-- **5-hour pool:** `weekly * 0.6` unless `fiveHourPoolTokens` is set. Two readings inside the same windows showed the 5-hour bucket draining 1.65 times as fast as the weekly one. That is a single measurement. An old config value equal to `weekly * 5 / 168` (the previous default) is ignored.
-
-To recalibrate the weekly pool, have everyone sharing the pool run the skill at about the same time, then:
+Have everyone sharing the pool run the skill at about the same time (Copy gives the `$` amounts), then:
 
 ```
-weeklyPoolTokens ≈ (sum of everyone's "Me" tokens) / (Pool % used / 100)
+weeklyPoolUsd ≈ (sum of everyone's weekly "Me" $) / (Pool % used / 100)
 ```
 
-If the shares add up to more than the pool's used %, the pool is larger than configured. If they add up to clearly less, someone's usage is untracked (look for `≥`) or the pool is smaller. Pool % from `agy usage` can differ by about 1 point between calls.
+Set `weeklyPoolUsd` to that. `fiveHourPoolUsd` follows as weekly / 3.45 unless you set it too. If the shares add up to more than the pool's used %, the pool is larger than configured. If they add up to clearly less, someone's usage is untracked (look for `≥`) or the pool is smaller. To change a weight, set its rate in `ratesPerMillion` (a rate of 0 is allowed). Change the pool first: a wrong pool shifts everyone equally, a wrong weight shifts heavy-cache and heavy-output users differently.
+
+Old keys are harmless. The installers never overwrite `config.json`, so an older install may still contain:
+
+- `weeklyPoolTokens` / `fiveHourPoolTokens` (token-based versions): ignored, since a token count is not a cost.
+- `weeklyPoolUsd: 580`, `fiveHourPoolUsd: 130`, `cachedInput: 0.15` (a short-lived earlier cost version): these exact values are treated as unset.
 
 ## Requirements
 
