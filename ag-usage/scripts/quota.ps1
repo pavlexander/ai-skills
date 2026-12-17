@@ -46,26 +46,54 @@ function Get-T3Home {
 }
 
 $configPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'config.json'
-$WeeklyPoolTokens = 1536000000
-$FiveHourPoolTokens = $null
+# Quota is drained by token cost, so usage is weighed in USD-equivalent cost units per million
+# tokens, calibrated in Dec 2026 (see quota.py). These defaults and rules mirror quota.py.
+$WeeklyPoolUsd = 480.0
+$FiveHourPoolUsd = $null
+$FiveHourDrainRatio = 3.45
+$Rates = [ordered]@{ uncachedInput = 3.0; cachedInput = 0.09; cacheWrite = 3.0; output = 15.0 }
+# Values shipped by an earlier, reverted version (installers keep config.json): treated as unset.
+$LegacyWeeklyPoolUsd = 580.0
+$LegacyFiveHourPoolUsd = 130.0
+$LegacyCachedRate = 0.15
+
+# A finite number > 0 (or >= 0 with -AllowZero), else $null.
+function Get-ConfigNumber($value, [switch]$AllowZero) {
+  if ($null -eq $value -or $value -is [bool]) { return $null }
+  $number = 0.0
+  if (-not [double]::TryParse([string]$value, [System.Globalization.NumberStyles]::Float,
+      [System.Globalization.CultureInfo]::InvariantCulture, [ref]$number)) { return $null }
+  if ([double]::IsNaN($number) -or [double]::IsInfinity($number)) { return $null }
+  if ($number -lt 0 -or (-not $AllowZero -and $number -eq 0)) { return $null }
+  return $number
+}
+
 if (Test-Path $configPath) {
   try {
     $config = Get-Content $configPath -Raw | ConvertFrom-Json
-    if ($null -ne $config.weeklyPoolTokens -and [long]$config.weeklyPoolTokens -gt 0) { $WeeklyPoolTokens = [long]$config.weeklyPoolTokens }
-    if ($null -ne $config.fiveHourPoolTokens -and [long]$config.fiveHourPoolTokens -gt 0) {
-      $FiveHourPoolTokens = [long]$config.fiveHourPoolTokens
+    # The token-based keys of older versions (weeklyPoolTokens, fiveHourPoolTokens) are ignored.
+    $value = Get-ConfigNumber $config.weeklyPoolUsd
+    if ($null -ne $value -and $value -ne $LegacyWeeklyPoolUsd) { $WeeklyPoolUsd = $value }
+    $value = Get-ConfigNumber $config.fiveHourPoolUsd
+    if ($null -ne $value -and $value -ne $LegacyFiveHourPoolUsd) { $FiveHourPoolUsd = $value }
+    if ($config.ratesPerMillion -is [System.Management.Automation.PSCustomObject]) {
+      foreach ($key in @($Rates.Keys)) {
+        $value = Get-ConfigNumber $config.ratesPerMillion.$key -AllowZero
+        if ($null -ne $value -and -not ($key -eq 'cachedInput' -and $value -eq $LegacyCachedRate)) { $Rates[$key] = $value }
+      }
     }
   } catch {
     # malformed config: keep the defaults
   }
 }
-# Older configs stored the previous default (weekly * 5 / 168) explicitly; treat it as unset.
-if ($null -ne $FiveHourPoolTokens -and $FiveHourPoolTokens -eq [long][math]::Round($WeeklyPoolTokens * 5 / 168)) {
-  $FiveHourPoolTokens = $null
+# The same spend moved the 5-hour bucket 3.45x as much as the weekly one.
+if ($null -eq $FiveHourPoolUsd) { $FiveHourPoolUsd = [math]::Round($WeeklyPoolUsd / $FiveHourDrainRatio, 2) }
+
+function Get-UsageCost($sum) {
+  # Reasoning is part of output, so it is not priced again.
+  return ($sum.uncachedInput * $Rates.uncachedInput + $sum.cachedInput * $Rates.cachedInput +
+    $sum.cacheWrite * $Rates.cacheWrite + $sum.output * $Rates.output) / 1000000
 }
-# Measured once: inside the same windows the 5-hour bucket drained 1.65x as fast as the weekly
-# one, so a 5-hour pool holds about weekly / 1.65 tokens (same as quota.py).
-if ($null -eq $FiveHourPoolTokens) { $FiveHourPoolTokens = [long][math]::Round($WeeklyPoolTokens * 0.6) }
 
 function Find-Agy {
   $cmd = Get-Command agy.exe -ErrorAction SilentlyContinue
@@ -294,11 +322,12 @@ for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
       }
     }
 
-    $capacity = $WeeklyPoolTokens
-    if ($bucket.window -eq '5h') { $capacity = $FiveHourPoolTokens }
+    $capacity = $WeeklyPoolUsd
+    if ($bucket.window -eq '5h') { $capacity = $FiveHourPoolUsd }
 
     $poolUsed = 1 - $remaining
     $personalShare = 0.0
+    $personalCost = 0.0
     $personal = [pscustomobject]@{
       tokens        = 0.0
       uncachedInput = 0.0
@@ -326,8 +355,10 @@ for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
       if ($family -and $null -ne $records) {
         $personal = Sum-Window $records (To-Ms $start) (To-Ms $end) $family
         $personalSource = 'cache'
+        $personalCost = Get-UsageCost $personal
+        # Not capped here: the card caps the shown share at the pool's used fraction.
         if ($capacity -gt 0) {
-          $personalShare = [math]::Round($personal.tokens / $capacity, 6)
+          $personalShare = [math]::Round($personalCost / $capacity, 6)
         }
       }
     }
@@ -340,13 +371,14 @@ for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
       resetsAt      = $reset
       windowStart   = $windowStart
       windowEnd     = $windowEnd
-      poolTokens    = $capacity
+      poolUsd       = $capacity
       personalShare = $personalShare
       personalSource = $personalSource
       # Only the cache could be read: anything after T3's last scan is missing.
       personalLowerBound = ($personalSource -ne 'none')
       skippedTurns  = $null
       personal      = [pscustomobject]@{
+        cost          = [math]::Round($personalCost, 4)
         tokens        = [long]$personal.tokens
         uncachedInput = [long]$personal.uncachedInput
         cachedInput   = [long]$personal.cachedInput
@@ -367,8 +399,9 @@ for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
 
 [pscustomobject]@{
   checkedAt          = (Get-Date).ToUniversalTime().ToString('o')
-  weeklyPoolTokens   = $WeeklyPoolTokens
-  fiveHourPoolTokens = $FiveHourPoolTokens
+  weeklyPoolUsd      = $WeeklyPoolUsd
+  fiveHourPoolUsd    = $FiveHourPoolUsd
+  ratesPerMillion    = [pscustomobject]$Rates
   usageSource        = if ($null -ne $records) { $records.Count } else { 0 }
   usageSources       = [pscustomobject]@{
     conversationDatabases = 0

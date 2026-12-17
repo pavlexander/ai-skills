@@ -11,13 +11,23 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-DEFAULT_WEEKLY_POOL_TOKENS = 1_536_000_000
-# Measured once (Dec 14, 2026): between two `agy usage` readings inside the same 5-hour and weekly
-# windows, the 5-hour bucket's used fraction rose 1.65x as much as the weekly one. The same calls
-# drain both buckets, so a 5-hour pool holds about weekly / 1.65 tokens.
-FIVE_HOUR_SHARE_OF_WEEKLY = 0.6
-# Older configs stored the previous default (one week's even pace) explicitly; treat it as unset.
-LEGACY_FIVE_HOUR_RATIO = 5 / 168
+# Quota is drained by token cost, not raw token count, so usage is weighed in USD-equivalent "cost
+# units" at these per-million rates. Calibrated in Dec 2026 with controlled runs on
+# gemini-4-neon-medium against `agy usage` readings: 2.88M fresh input tokens moved the weekly pool
+# 1.82% (about $3/M against a ~$480 pool); output weighed about 3.5-8x a fresh token (list price is
+# 5x); 7.95M cached reads barely moved it (at most ~0.05x a fresh token; two real cards fit 0.03x).
+# Cache writes are priced like fresh input. Reasoning is part of output and is not priced again.
+DEFAULT_RATES = {"uncachedInput": 3.0, "cachedInput": 0.09, "cacheWrite": 3.0, "output": 15.0}
+RATE_KEYS = ("uncachedInput", "cachedInput", "cacheWrite", "output")
+DEFAULT_WEEKLY_POOL_USD = 480.0
+# The same spend moved the 5-hour bucket 3.45x as much as the weekly one, so a 5-hour pool holds
+# about weekly / 3.45 (~$139) unless fiveHourPoolUsd is set.
+FIVE_HOUR_DRAIN_RATIO = 3.45
+# An earlier, reverted version shipped these values in config.json, and installers keep a user's
+# config. They came from a different calibration, so they are treated as unset.
+LEGACY_WEEKLY_POOL_USD = 580.0
+LEGACY_FIVE_HOUR_POOL_USD = 130.0
+LEGACY_CACHED_RATE = 0.15
 SUM_KEYS = ("tokens", "uncachedInput", "cachedInput", "cacheWrite", "output", "reasoning")
 SSH_ENV_VARS = ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
 WINDOWS_USERS_ROOT = "/mnt/c/Users"
@@ -199,21 +209,54 @@ def find_agy(env=None, home=None, wsl=None, windows_root=WINDOWS_USERS_ROOT):
 
 # ---------------------------------------------------------------------------- config & time
 
+def _number(value, minimum_exclusive=True):
+    """A finite number > 0 (or >= 0), else None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    if value < 0 or (minimum_exclusive and value == 0):
+        return None
+    return value
+
+
 def read_config():
-    weekly = DEFAULT_WEEKLY_POOL_TOKENS
-    five_hour = None
+    """(weekly pool, 5-hour pool, rates per million tokens), all in USD-equivalent cost units.
+
+    Missing, malformed or legacy values fall back to the defaults. The token-based keys of older
+    versions (weeklyPoolTokens, fiveHourPoolTokens) are ignored: a token count is not a cost.
+    """
+    weekly, five_hour, rates = DEFAULT_WEEKLY_POOL_USD, None, dict(DEFAULT_RATES)
     path = Path(__file__).resolve().parent.parent / "config.json"
     try:
         config = json.loads(path.read_text(encoding="utf-8-sig"))
-        value = int(config.get("weeklyPoolTokens", weekly))
-        if value > 0:
+    except (OSError, ValueError):
+        config = None
+    if isinstance(config, dict):
+        value = _number(config.get("weeklyPoolUsd"))
+        if value is not None and value != LEGACY_WEEKLY_POOL_USD:
             weekly = value
-        value = int(config.get("fiveHourPoolTokens") or 0)
-        if value > 0 and value != round(weekly * LEGACY_FIVE_HOUR_RATIO):
+        value = _number(config.get("fiveHourPoolUsd"))
+        if value is not None and value != LEGACY_FIVE_HOUR_POOL_USD:
             five_hour = value
-    except (OSError, ValueError, TypeError, AttributeError):
-        pass  # missing or malformed config: keep the defaults
-    return weekly, five_hour or round(weekly * FIVE_HOUR_SHARE_OF_WEEKLY)
+        custom = config.get("ratesPerMillion")
+        if isinstance(custom, dict):
+            for key in RATE_KEYS:
+                value = _number(custom.get(key), minimum_exclusive=False)
+                if value is not None and not (key == "cachedInput" and value == LEGACY_CACHED_RATE):
+                    rates[key] = value
+    if five_hour is None:
+        five_hour = round(weekly / FIVE_HOUR_DRAIN_RATIO, 2)
+    return weekly, five_hour, rates
+
+
+def usage_cost(total, rates):
+    """USD-equivalent cost of a usage sum (reasoning is inside output, so it is not priced again)."""
+    return sum(total[key] * rates[key] for key in RATE_KEYS) / 1_000_000
 
 
 _FRACTION = re.compile(r"\.(\d+)")
@@ -681,7 +724,7 @@ def window_bounds(bucket, now):
 
 
 def main():
-    weekly_pool, five_hour_pool = read_config()
+    weekly_pool, five_hour_pool, rates = read_config()
     exe = find_agy()
     if not exe:
         fail("agy not found. Install Antigravity or enable the Antigravity provider in T3 Code.")
@@ -723,11 +766,11 @@ def main():
                 remaining = 0.0
             disabled = bool(bucket.get("disabled", False))
             reset = bucket.get("reset_time")
-            capacity = five_hour_pool if bucket.get("window") == "5h" else weekly_pool
+            capacity = five_hour_pool if bucket.get("window") == "5h" else weekly_pool  # USD-equivalent
 
             personal = finish_sum(empty_sum())
             personal_source = "none"
-            personal_share = 0.0
+            personal_share = cost = 0.0
             skipped = None
             window_start = window_end = None
 
@@ -738,7 +781,10 @@ def main():
                 if family is not None:
                     personal, personal_source, skipped = personal_usage(
                         calls, turns, start, end, family, sources)
-                    personal_share = round(personal["tokens"] / capacity, 6) if capacity > 0 else 0.0
+                    cost = usage_cost(personal, rates)
+                    # Not capped here: the card caps the shown share at the pool's used fraction.
+                    personal_share = round(cost / capacity, 6) if capacity > 0 else 0.0
+            personal["cost"] = round(cost, 4)
 
             # Lower bound: turns without usage data, or only the cache (as old as T3's last scan).
             lower_bound = personal_source != "none" and (
@@ -751,7 +797,7 @@ def main():
                 "resetsAt": reset,
                 "windowStart": window_start,
                 "windowEnd": window_end,
-                "poolTokens": capacity,
+                "poolUsd": capacity,
                 "personalShare": personal_share,
                 "personalSource": personal_source,
                 "personalLowerBound": lower_bound,
@@ -762,8 +808,9 @@ def main():
 
     print(json.dumps({
         "checkedAt": to_iso(now),
-        "weeklyPoolTokens": weekly_pool,
-        "fiveHourPoolTokens": five_hour_pool,
+        "weeklyPoolUsd": weekly_pool,
+        "fiveHourPoolUsd": five_hour_pool,
+        "ratesPerMillion": rates,
         "usageSource": len(calls),
         "usageSources": {
             "conversationDatabases": conversations["databases"] if conversations else 0,

@@ -358,20 +358,91 @@ class Discovery(unittest.TestCase):
 
 
 class Config(unittest.TestCase):
-    def run_config(self, payload):
+    def run_config(self, payload, raw=None):
         with tempfile.TemporaryDirectory() as tmp:
             scripts = Path(tmp) / "scripts"
             scripts.mkdir()
-            (Path(tmp) / "config.json").write_text(json.dumps(payload))
+            if payload is not None or raw is not None:
+                (Path(tmp) / "config.json").write_text(raw if raw is not None else json.dumps(payload))
             with mock.patch.object(quota, "__file__", str(scripts / "quota.py")):
                 return quota.read_config()
 
-    def test_five_hour_default_and_legacy_value(self):
-        self.assertEqual(self.run_config({"weeklyPoolTokens": 1000}), (1000, 600))
-        # The old default (weekly * 5 / 168) written into configs is treated as unset.
-        self.assertEqual(self.run_config({"weeklyPoolTokens": 1536000000, "fiveHourPoolTokens": 45714286}),
-                         (1536000000, 921600000))
-        self.assertEqual(self.run_config({"weeklyPoolTokens": 1000, "fiveHourPoolTokens": 77}), (1000, 77))
+    def defaults(self, weekly=480.0, five=None, **rates):
+        return (weekly, five if five is not None else round(weekly / 3.45, 2), {**quota.DEFAULT_RATES, **rates})
+
+    def test_defaults_and_five_hour_derivation(self):
+        self.assertEqual(quota.DEFAULT_RATES, {"uncachedInput": 3.0, "cachedInput": 0.09, "cacheWrite": 3.0, "output": 15.0})
+        self.assertEqual(self.run_config(None), (480.0, 139.13, quota.DEFAULT_RATES))
+        self.assertEqual(self.run_config(None, raw="{not json"), self.defaults())
+        self.assertEqual(self.run_config(None, raw="[1, 2]"), self.defaults())
+        # Setting only the weekly pool scales the 5-hour one with it.
+        self.assertEqual(self.run_config({"weeklyPoolUsd": 690}), self.defaults(690.0, 200.0))
+        self.assertEqual(self.run_config({"weeklyPoolUsd": 690, "fiveHourPoolUsd": 150}), self.defaults(690.0, 150.0))
+
+    def test_old_token_keys_are_ignored(self):
+        # Configs kept by the installers from token-based versions: a token count is not a cost.
+        for payload in ({"weeklyPoolTokens": 1536000000},
+                        {"weeklyPoolTokens": 1536000000, "fiveHourPoolTokens": 45714286},
+                        {"weeklyPoolTokens": 1000, "fiveHourPoolTokens": 77}):
+            self.assertEqual(self.run_config(payload), self.defaults(), payload)
+
+    def test_values_from_the_reverted_cost_version_are_ignored(self):
+        legacy = {"weeklyPoolUsd": 580, "fiveHourPoolUsd": 130, "ratesPerMillion": {
+            "uncachedInput": 3, "cachedInput": 0.15, "cacheWrite": 3, "output": 15}}
+        self.assertEqual(self.run_config(legacy), self.defaults())
+
+    def test_new_keys_honored_and_bad_values_fall_back(self):
+        self.assertEqual(self.run_config({"weeklyPoolUsd": 500, "ratesPerMillion": {"output": 20, "cachedInput": 0}}),
+                         self.defaults(500.0, output=20.0, cachedInput=0.0))  # a zero rate is allowed
+        self.assertEqual(self.run_config({"weeklyPoolUsd": -5, "fiveHourPoolUsd": 0,
+                                          "ratesPerMillion": {"output": "x", "uncachedInput": -1, "cacheWrite": True}}),
+                         self.defaults())
+        self.assertEqual(self.run_config({"weeklyPoolUsd": "520.5", "ratesPerMillion": "cheap"}), self.defaults(520.5))
+
+    def test_shipped_config_uses_the_built_in_calibration(self):
+        shipped = json.loads((ROOT / "ag-usage" / "config.json").read_text(encoding="utf-8"))
+        self.assertIn("ratesPerMillion", shipped)
+        self.assertEqual(self.run_config(shipped), self.defaults())
+
+
+class Cost(unittest.TestCase):
+    def test_cost_weights_and_reasoning_not_double_counted(self):
+        total = {"uncachedInput": 1_000_000, "cachedInput": 10_000_000, "cacheWrite": 1_000_000,
+                 "output": 1_000_000, "reasoning": 800_000}
+        self.assertAlmostEqual(quota.usage_cost(total, quota.DEFAULT_RATES), 3 + 0.9 + 3 + 15)
+
+    def test_two_real_cards_fit_the_pool(self):
+        # Both people's weekly cards taken together (pool 59.8% used). Raw tokens said 32.6% + 28.0%
+        # and the user ~1.16x the friend; cost weighting gives ~2x and shares summing to the pool.
+        def share(fresh, cached, output):
+            total = {"uncachedInput": fresh * 1e6, "cachedInput": cached * 1e6, "cacheWrite": 0, "output": output * 1e6}
+            return quota.usage_cost(total, quota.DEFAULT_RATES) / quota.DEFAULT_WEEKLY_POOL_USD
+        user, friend = share(23.5, 471.7, 5.3), share(9.7, 418.9, 1.9)
+        self.assertAlmostEqual(user, 0.40, delta=0.01)
+        self.assertAlmostEqual(friend, 0.20, delta=0.01)
+        self.assertAlmostEqual(user + friend, 0.598, delta=0.01)
+        self.assertAlmostEqual(user / friend, 2.0, delta=0.1)
+
+
+class Ps1Parity(unittest.TestCase):
+    """quota.ps1's no-Python fallback must use the same calibration as quota.py."""
+
+    def test_same_defaults_and_legacy_values(self):
+        text = (ROOT / "ag-usage" / "scripts" / "quota.ps1").read_text(encoding="utf-8")
+        rates = quota.DEFAULT_RATES
+        expected = [
+            "$WeeklyPoolUsd = %r" % quota.DEFAULT_WEEKLY_POOL_USD,
+            "$FiveHourDrainRatio = %r" % quota.FIVE_HOUR_DRAIN_RATIO,
+            "uncachedInput = %r; cachedInput = %r; cacheWrite = %r; output = %r" % tuple(
+                rates[k] for k in ("uncachedInput", "cachedInput", "cacheWrite", "output")),
+            "$LegacyWeeklyPoolUsd = %r" % quota.LEGACY_WEEKLY_POOL_USD,
+            "$LegacyFiveHourPoolUsd = %r" % quota.LEGACY_FIVE_HOUR_POOL_USD,
+            "$LegacyCachedRate = %r" % quota.LEGACY_CACHED_RATE,
+            "poolUsd", "cost ", "weeklyPoolUsd", "fiveHourPoolUsd", "ratesPerMillion",
+        ]
+        for snippet in expected:
+            self.assertIn(snippet, text)
+        self.assertNotIn("PoolTokens", text.replace("weeklyPoolTokens, fiveHourPoolTokens", ""))
 
 
 class Main(unittest.TestCase):
@@ -445,6 +516,31 @@ class Main(unittest.TestCase):
         self.assertEqual(weekly["skippedTurns"], 0)
         self.assertFalse(weekly["personalLowerBound"])
         self.assertEqual(result["usageSources"]["conversationDatabases"], 1)
+
+    def test_share_is_cost_weighted_and_tokens_stay_raw(self):
+        reset = iso(datetime.now(UTC) + timedelta(hours=2))
+        agy = {"command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [
+            {"window": "weekly", "remaining_fraction": 0.5, "reset_time": iso(datetime.now(UTC) + timedelta(days=1))},
+            {"window": "5h", "remaining_fraction": 0.9, "reset_time": reset}]}]}}}
+        defaults = (480.0, 139.13, dict(quota.DEFAULT_RATES))
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(quota, "read_config", return_value=defaults):
+            when = datetime.now(UTC) - timedelta(hours=1)
+            # 2M fresh ($6) + 40M cached ($3.60) + 1M output ($15, 0.5M of it reasoning) = $24.60
+            make_conversation(Path(home) / "userdata" / "providers" / "antigravity" / "h" / "antigravity-acp" / "conversations",
+                              "c.db", [step(when, "r1", 2_000_000, 40_000_000, 1_000_000, 500_000)])
+            result = self.run_main(home, agy)
+        self.assertEqual((result["weeklyPoolUsd"], result["fiveHourPoolUsd"]), (480.0, 139.13))
+        self.assertEqual(result["ratesPerMillion"], quota.DEFAULT_RATES)
+        self.assertNotIn("weeklyPoolTokens", result)
+        weekly, five = result["groups"][0]["windows"]
+        for window, pool in ((weekly, 480.0), (five, 139.13)):
+            self.assertEqual(window["poolUsd"], pool)
+            self.assertAlmostEqual(window["personal"]["cost"], 24.6)
+            self.assertAlmostEqual(window["personalShare"], 24.6 / pool, places=6)
+            # Raw counts are kept for the token breakdown.
+            self.assertEqual(window["personal"]["tokens"], 43_000_000)
+            self.assertEqual(window["personal"]["cachedInput"], 40_000_000)
+            self.assertEqual(window["personal"]["reasoning"], 500_000)
 
 
 class RunAgy(unittest.TestCase):

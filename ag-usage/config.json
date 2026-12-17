@@ -1,3 +1,11 @@
 {
-  "weeklyPoolTokens": 1536000000
+  "_comment": "Pool sizes and rates are USD-equivalent cost units (list price per million tokens). null = built-in calibration: weeklyPoolUsd 480, fiveHourPoolUsd = weekly / 3.45, rates uncachedInput 3, cachedInput 0.09, cacheWrite 3, output 15. Old weeklyPoolTokens / fiveHourPoolTokens keys are ignored. See README.md#calibration.",
+  "weeklyPoolUsd": null,
+  "fiveHourPoolUsd": null,
+  "ratesPerMillion": {
+    "uncachedInput": null,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": null
+  }
 }
