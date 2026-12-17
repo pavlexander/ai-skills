@@ -30,8 +30,9 @@ if (Test-Path -LiteralPath $quotaPy) {
   }
 }
 
-# Fallback without Python: reads only the usage cache, which is as fresh as the last scan
-# (open T3's Usage page to refresh it). Python also reads T3's live provider-turn ledger.
+# Fallback without Python: Windows PowerShell has no SQLite, so this reads only T3's usage cache,
+# which is as fresh as T3's last Usage-page scan. quota.py also reads Antigravity's conversation
+# databases and T3's provider-turn ledger. Every share from this path is flagged as a lower bound.
 
 function Get-T3Home {
   if ($env:T3CODE_HOME) {
@@ -72,6 +73,7 @@ function Find-Agy {
 
   $roots = @(
     (Join-Path (Get-T3Home) 'tools\antigravity-acp'),
+    (Join-Path $env:LOCALAPPDATA 'agy\bin'),
     (Join-Path $env:LOCALAPPDATA 'Programs\antigravity')
   )
 
@@ -99,6 +101,18 @@ function To-Ms([datetime]$value) {
   return ([datetimeoffset]$value).ToUnixTimeMilliseconds()
 }
 
+# Which quota group a model draws from (same rules as quota.py).
+function Get-ModelFamily([string]$name) {
+  if ($name -match '(?i)claude|gpt') { return 'claude-gpt' }
+  return 'gemini'
+}
+
+function Get-GroupFamily([string]$name) {
+  if ($name -match '(?i)gemini') { return 'gemini' }
+  if ($name -match '(?i)claude|gpt') { return 'claude-gpt' }
+  return $null
+}
+
 function Read-UsageRecords {
   $path = Join-Path (Get-T3Home) 'userdata\usage-antigravity-cache-v1.json'
   if (-not (Test-Path $path)) { return $null }
@@ -109,6 +123,7 @@ function Read-UsageRecords {
     return $null
   }
   if ($json.version -ne 1) { return $null }
+  $strings = @($json.strings)
   $seen = @{}
   $records = New-Object System.Collections.Generic.List[object]
 
@@ -116,9 +131,15 @@ function Read-UsageRecords {
     $rows = $db.Value.c
     if ($null -eq $rows) { continue }
     foreach ($row in $rows) {
-      $id = [string]$row[8]
+      # "antigravity:11:<response id>": keep the bare id, as quota.py does.
+      $id = ([string]$row[8]).Split(':')[-1]
       if ($seen.ContainsKey($id)) { continue }
       $seen[$id] = $true
+      $model = ''
+      if ($row[1] -is [int] -or $row[1] -is [long]) {
+        $modelIndex = [int]$row[1]
+        if ($modelIndex -ge 0 -and $modelIndex -lt $strings.Count) { $model = [string]$strings[$modelIndex] }
+      }
       $uncached = [double]$row[3]
       $cached = [double]$row[4]
       $cacheWrite = [double]$row[5]
@@ -132,6 +153,7 @@ function Read-UsageRecords {
         output     = $output
         reasoning  = $reasoning
         total      = $uncached + $cached + $cacheWrite + $output
+        family     = Get-ModelFamily $model
       })
     }
   }
@@ -139,7 +161,7 @@ function Read-UsageRecords {
   return $records
 }
 
-function Sum-Window($records, [double]$startMs, [double]$endMs) {
+function Sum-Window($records, [double]$startMs, [double]$endMs, [string]$family) {
   $sum = [pscustomobject]@{
     tokens        = 0.0
     uncachedInput = 0.0
@@ -152,7 +174,7 @@ function Sum-Window($records, [double]$startMs, [double]$endMs) {
   if ($null -eq $records) { return $sum }
 
   foreach ($record in $records) {
-    if ($record.t -ge $startMs -and $record.t -lt $endMs) {
+    if ($record.family -eq $family -and $record.t -ge $startMs -and $record.t -lt $endMs) {
       $sum.tokens += $record.total
       $sum.uncachedInput += $record.input
       $sum.cachedInput += $record.cached
@@ -240,13 +262,13 @@ if ($groupList.Count -eq 0) {
   exit 1
 }
 
-# Local token history only covers Gemini usage: attribute it to the Gemini group(s),
-# or to the first group if none is named that way.
-$attributed = @()
+# Each group gets the calls of its own models. If no group is named after Gemini, the first one
+# takes the Gemini calls (they are nearly all of the local history).
+$families = @{}
 for ($i = 0; $i -lt $groupList.Count; $i++) {
-  if ([string]$groupList[$i].name -match '(?i)gemini') { $attributed += $i }
+  $families[$i] = Get-GroupFamily ([string]$groupList[$i].name)
 }
-if ($attributed.Count -eq 0) { $attributed = @(0) }
+if (-not ($families.Values -contains 'gemini')) { $families[0] = 'gemini' }
 
 for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
   $group = $groupList[$groupIndex]
@@ -292,8 +314,9 @@ for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
       }
       $windowStart = $start.ToString('yyyy-MM-ddTHH:mm:ssZ')
       $windowEnd = $end.ToString('yyyy-MM-ddTHH:mm:ssZ')
-      if ($attributed -contains $groupIndex) {
-        $personal = Sum-Window $records (To-Ms $start) (To-Ms $end)
+      $family = $families[$groupIndex]
+      if ($family -and $null -ne $records) {
+        $personal = Sum-Window $records (To-Ms $start) (To-Ms $end) $family
         $personalSource = 'cache'
         if ($capacity -gt 0) {
           $personalShare = [math]::Round($personal.tokens / $capacity, 6)
@@ -312,6 +335,9 @@ for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
       poolTokens    = $capacity
       personalShare = $personalShare
       personalSource = $personalSource
+      # Only the cache could be read: anything after T3's last scan is missing.
+      personalLowerBound = ($personalSource -ne 'none')
+      skippedTurns  = $null
       personal      = [pscustomobject]@{
         tokens        = [long]$personal.tokens
         uncachedInput = [long]$personal.uncachedInput
@@ -320,6 +346,7 @@ for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
         output        = [long]$personal.output
         reasoning     = [long]$personal.reasoning
         calls         = [int]$personal.calls
+        turns         = 0
       }
     }
   }
@@ -335,5 +362,11 @@ for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
   weeklyPoolTokens   = $WeeklyPoolTokens
   fiveHourPoolTokens = $FiveHourPoolTokens
   usageSource        = if ($null -ne $records) { $records.Count } else { 0 }
+  usageSources       = [pscustomobject]@{
+    conversationDatabases = 0
+    conversationCalls     = 0
+    cacheCalls            = if ($null -ne $records) { $records.Count } else { 0 }
+    ledgerTurns           = $null
+  }
   groups             = $groups
 } | ConvertTo-Json -Depth 7
