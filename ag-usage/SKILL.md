@@ -26,7 +26,7 @@ $safe = $json.Replace('</', '<\/')
 $out
 ```
 
-**macOS or Linux (bash):**
+**macOS, Linux or WSL (bash):**
 
 ```bash
 S='<skill folder>'

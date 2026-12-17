@@ -10,11 +10,12 @@ Antigravity usage for T3 Code: an interactive card with the 5-hour and weekly wi
 
 - Reads the live quota with `agy usage --json` and injects raw JSON into a client-side `widget.html` template.
 - Shows the 5-hour and weekly windows with remaining %, live local-time countdown, and even-pace indicator.
-- Solid colored segment: this PC's share, estimated from local T3 token history.
-- Hatched segment: other/shared pool usage, with a 50% fair-share divider.
+- Solid colored segment: this PC's share, from Antigravity's own per-call records on this PC (plus T3's usage cache and turn ledger).
+- Hatched segment: the rest of the used pool ("Others/untracked": other people sharing it, your other devices, and anything this PC could not track), with a 50% fair-share divider.
+- A `≥` before the share means it is a lower bound (some turns had no usage data, or only T3's usage cache could be read).
 - Controls: `Pool` / `My 50%` scale toggle, quota group switcher, one-click Copy text & PNG screenshot buttons, and collapsible token breakdown.
 
-The personal share is calibrated with `ag-usage/config.json`. The default weekly pool is 1.536B tokens, so the 50% line is 768M. Change it if you get a better calibration.
+The personal share is calibrated with `ag-usage/config.json`. The default weekly pool is 1.536B tokens, so the 50% line is 768M. That figure is not measured precisely; see [ag-usage/README.md](ag-usage/README.md#calibration) for how to recalibrate it.
 
 ## Install
 
@@ -73,7 +74,8 @@ Examples:
 ## Requirements
 
 - T3 Code with the Antigravity provider signed in.
-- Windows uses `scripts/quota.ps1`; macOS and Linux use `scripts/quota.py`.
+- Windows uses `scripts/quota.ps1` (which runs `quota.py` when Python 3 is installed); macOS, Linux and WSL use `scripts/quota.py`.
+- Python 3 is strongly recommended on Windows too: without it only T3's usage cache can be read.
 
 The skill reads quota and local token counts on your machine. It does not send prompts, files or tokens anywhere.
 
