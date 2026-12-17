@@ -87,6 +87,8 @@ Have everyone sharing the pool run the skill at about the same time (Copy gives 
 weeklyPoolUsd ≈ (sum of everyone's weekly "Me" $) / (Pool % used / 100)
 ```
 
+If someone's card says `capped`, use their `uncapped $` amount (or `personal.cost` from the script's JSON): the capped amount is limited by the configured pool, so it cannot correct it.
+
 Set `weeklyPoolUsd` to that. `fiveHourPoolUsd` follows as weekly / 3.45 unless you set it too. If the shares add up to more than the pool's used %, the pool is larger than configured. If they add up to clearly less, someone's usage is untracked (look for `≥`) or the pool is smaller. To change a weight, set its rate in `ratesPerMillion` (a rate of 0 is allowed). Change the pool first: a wrong pool shifts everyone equally, a wrong weight shifts heavy-cache and heavy-output users differently.
 
 Old keys are harmless. The installers never overwrite `config.json`, so an older install may still contain:

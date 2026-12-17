@@ -529,6 +529,8 @@
     // Cost amounts come from the capped share, so the pill, "You" and the bars always agree.
     const halfUsd = poolUsd / 2;
     const youUsd = share * poolUsd;
+    // This PC's own priced usage before the cap: what recalibration needs when the cap applies.
+    const rawUsd = Math.max(0, Number(p.cost) || 0);
     const diffHalf = Math.abs(share - 0.5) * poolUsd;
     const overHalf = share >= 0.5;
     const halfPill = overHalf
@@ -572,6 +574,8 @@
       poolUsd,
       halfUsd,
       youUsd,
+      rawUsd,
+      capped,
       halfPill,
       elapsedFrac,
       paceText,
@@ -605,7 +609,8 @@
       `Pool: ${fmtPct(wk.used)} used · ${fmtPct(wk.left)} left`
     ];
     if (wk.hasPersonal) {
-      lines.push(`Me: ${wk.sharePrefix}${fmtPct(wk.share)} of pool (${fmtUsd(wk.youUsd)} of ${fmtUsd(wk.poolUsd)} · ${wk.halfPill})`);
+      const cappedPart = wk.capped ? `, capped at pool used; uncapped ${fmtUsd(wk.rawUsd)}` : "";
+      lines.push(`Me: ${wk.sharePrefix}${fmtPct(wk.share)} of pool (${fmtUsd(wk.youUsd)} of ${fmtUsd(wk.poolUsd)}${cappedPart} · ${wk.halfPill})`);
       lines.push(`${REST_LABEL}: ${fmtPct(wk.otherBar)} of pool (anyone else sharing it, plus usage this PC could not track)`);
       const writePart = p.cacheWrite > 0 ? ` · ${fmtMOnly(p.cacheWrite)} cache write` : "";
       lines.push(
@@ -763,7 +768,8 @@
     H += 72; // weekly row
     H += 14 + 30; // footer top rule + summary row
     if (wk.hasPersonal && wk.note) H += 18;
-    if (wk.hasPersonal && detailsOpen) H += 64 + 18; // breakdown + cost-basis note
+    if (wk.hasPersonal) H += 18; // cost-basis note
+    if (wk.hasPersonal && detailsOpen) H += 64;
     H += pad;
 
     const canvas = document.createElement("canvas");
@@ -1009,6 +1015,12 @@
         ctx.fillText(`${wk.note}.`, pad, y + 4);
       }
 
+      // The share differs from a raw token ratio, so a screenshot always carries its basis.
+      y += 18;
+      ctx.font = `450 11px ${t.fontSans}`;
+      ctx.fillStyle = t.sub;
+      ctx.fillText(`${COST_NOTE}.`, pad, y + 4, innerW);
+
       if (detailsOpen) {
         y += 20;
         const sumT = Math.max(p.tokens, 1);
@@ -1065,11 +1077,6 @@
             ctx.fillText(sub, cx + mw + 2, y + 16);
           }
         });
-
-        y += 30;
-        ctx.font = `450 10.5px ${t.fontSans}`;
-        ctx.fillStyle = t.sub;
-        ctx.fillText(`${COST_NOTE}.`, pad, y + 4, innerW);
       }
     } else {
       ctx.font = `450 11.5px ${t.fontSans}`;
@@ -1155,7 +1162,7 @@
       const youMin = youW > 0 && youW < 1.2 ? "min-width: 4px;" : "";
       const paceLeft = !isHalf && w.elapsedFrac != null ? (w.elapsedFrac * 100).toFixed(1) : null;
       const barTooltip = w.hasPersonal
-        ? `You: ${w.sharePrefix}${fmtPct(w.share)} (${fmtUsd(w.youUsd)} of ${fmtUsd(w.poolUsd)}; ${fmtMOnly(w.tokens)} tokens) | ${REST_LABEL}: ${fmtPct(w.otherBar)} | Left: ${fmtPct(w.left)}${w.note ? ` | ${w.note}` : ""} | ${COST_NOTE}`
+        ? `You: ${w.sharePrefix}${fmtPct(w.share)} (${fmtUsd(w.youUsd)} of ${fmtUsd(w.poolUsd)}${w.capped ? `, capped; uncapped ${fmtUsd(w.rawUsd)}` : ""}; ${fmtMOnly(w.tokens)} tokens) | ${REST_LABEL}: ${fmtPct(w.otherBar)} | Left: ${fmtPct(w.left)}${w.note ? ` | ${w.note}` : ""} | ${COST_NOTE}`
         : `Pool used: ${fmtPct(w.used)} | Left: ${fmtPct(w.left)}`;
 
       return `
