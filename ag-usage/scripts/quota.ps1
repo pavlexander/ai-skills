@@ -269,6 +269,14 @@ for ($i = 0; $i -lt $groupList.Count; $i++) {
   $families[$i] = Get-GroupFamily ([string]$groupList[$i].name)
 }
 if (-not ($families.Values -contains 'gemini')) { $families[0] = 'gemini' }
+# A non-Gemini group with no local calls at all shows the pool only, rather than "0% yours".
+$seenFamilies = @{}
+if ($null -ne $records) { foreach ($record in $records) { $seenFamilies[$record.family] = $true } }
+foreach ($key in @($families.Keys)) {
+  if ($families[$key] -and $families[$key] -ne 'gemini' -and -not $seenFamilies.ContainsKey($families[$key])) {
+    $families[$key] = $null
+  }
+}
 
 for ($groupIndex = 0; $groupIndex -lt $groupList.Count; $groupIndex++) {
   $group = $groupList[$groupIndex]

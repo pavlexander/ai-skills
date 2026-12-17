@@ -20,7 +20,7 @@ Interactive controls run client-side in `widget.html` directly from the raw JSON
 
 ## Calculation
 
-Total tokens are `uncached input + cached input + cache write + output`. Your share is `total tokens / pool tokens`, one token counting as one token. Cached input (usually more than 90% of the total) counts the same as fresh input or output. No data so far shows that Antigravity's quota weighs them differently.
+Total tokens are `uncached input + cached input + cache write + output`. Your share is `total tokens / pool tokens`, one token counting as one token. Cached input (usually more than 90% of the total) counts the same as fresh input or output. Antigravity's quota may well weigh cached tokens less, but the local data cannot tell raw-token and cost weighting apart: both fit the pool readings equally well.
 
 Reasoning is a subset of output, so it is shown separately and not added to the total. This matches the number T3 uses.
 
@@ -41,7 +41,7 @@ Calls are attributed to quota groups by model: Claude and GPT models to the Clau
 Run the bash command from `SKILL.md` in WSL. The script finds data on either side:
 
 - T3 data: `T3CODE_HOME`, then `~/.t3/userdata`, then `/mnt/c/Users/<you>/.t3/userdata`. The folder used most recently wins.
-- Conversations: Windows-side and Linux-side `~/.gemini` are both read.
+- Conversations: read from the chosen T3 folder, your Linux home, and the Windows home that owns the chosen T3 folder. Other Windows accounts on the same PC are never read.
 - agy: a Linux `agy` is preferred. Otherwise the Windows `agy.exe` (T3's bundled copy or an Antigravity install) runs through WSL interop.
 
 Reading Windows files over `/mnt/c` is slow, so expect 10–20 seconds.

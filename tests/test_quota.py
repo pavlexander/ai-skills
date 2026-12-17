@@ -331,9 +331,20 @@ class Discovery(unittest.TestCase):
         cli = linux_home / ".gemini" / "antigravity-cli" / "conversations"
         for path in (conv, ide, cli):
             path.mkdir(parents=True)
-        homes = quota.data_homes(userdata, env={}, home=linux_home, wsl=True, windows_root=str(users))
+        # Another Windows account with its own Antigravity data must not be counted as this person's.
+        alice = users / "Alice" / ".gemini" / "antigravity" / "conversations"
+        alice_t3 = users / "Alice" / ".t3" / "userdata" / "providers" / "antigravity" / "x" / "antigravity-acp" / "conversations"
+        for path in (alice, alice_t3):
+            path.mkdir(parents=True)
+        homes = quota.data_homes(userdata, home=linux_home)
         self.assertEqual(homes, [linux_home, users / "Bob"])
-        self.assertEqual(quota.conversation_dirs([userdata], homes), [str(conv), str(cli), str(ide)])
+        dirs = quota.own_userdata_dirs(userdata, env={}, home=linux_home)
+        self.assertEqual(dirs, [userdata])  # no Linux-side T3 folder here
+        self.assertEqual(quota.conversation_dirs(dirs, homes), [str(conv), str(cli), str(ide)])
+        (linux_home / ".t3" / "userdata").mkdir(parents=True)
+        self.assertEqual(quota.own_userdata_dirs(userdata, env={}, home=linux_home),
+                         [userdata, linux_home / ".t3" / "userdata"])
+        self.assertEqual(quota.own_userdata_dirs(userdata, env={"T3CODE_HOME": "x"}, home=linux_home), [userdata])
 
         exe = self.touch(users / "Bob" / ".t3" / "tools" / "antigravity-acp" / "win32-x64" / "versions" / "v1" / "agy.exe")
         with mock.patch("shutil.which", return_value=None):
@@ -402,6 +413,20 @@ class Main(unittest.TestCase):
         self.assertEqual(claude["windows"][0]["personal"]["tokens"], 15)
         self.assertEqual(claude["windows"][0]["remaining"], 1.0)  # clamped
         self.assertIsNotNone(result["usageSources"]["ledgerTurns"])
+
+    def test_group_without_local_calls_shows_pool_only(self):
+        reset = iso(datetime.now(UTC) + timedelta(days=1))
+        agy = {"command": {"data": {"groups": [
+            {"name": "Gemini Models", "buckets": [{"window": "weekly", "remaining_fraction": 0.9, "reset_time": reset}]},
+            {"name": "Claude and GPT models", "buckets": [{"window": "weekly", "remaining_fraction": 0.8, "reset_time": reset}]}]}}}
+        with tempfile.TemporaryDirectory() as home:
+            when = datetime.now(UTC) - timedelta(hours=3)
+            make_t3(home, turns=[("pt-ag", "completed", iso(when), iso(when), usage(10, 0, 5))])
+            result = self.run_main(home, agy)
+        gemini_group, claude = result["groups"]
+        self.assertEqual(gemini_group["windows"][0]["personalSource"], "t3-events")
+        self.assertEqual(claude["windows"][0]["personalSource"], "none")
+        self.assertFalse(claude["windows"][0]["personalLowerBound"])
 
     def test_conversations_make_the_share_complete(self):
         reset = datetime.now(UTC) + timedelta(days=1)

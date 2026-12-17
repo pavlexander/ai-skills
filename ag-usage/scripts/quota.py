@@ -110,22 +110,26 @@ def owner_home(userdata):
     return None
 
 
-def data_homes(userdata, env=None, home=None, wsl=None, windows_root=WINDOWS_USERS_ROOT):
-    """Homes whose ~/.gemini may hold Antigravity conversations from this PC."""
-    env = os.environ if env is None else env
+def data_homes(userdata, home=None):
+    """Homes whose ~/.gemini may hold this person's Antigravity conversations: the current home and
+    the home that owns the chosen T3 folder (under WSL, the Windows user T3 runs as). Other Windows
+    accounts on the same PC are never read: they may belong to someone else sharing the pool."""
     homes = [Path.home() if home is None else Path(home)]
     owner = owner_home(userdata)
-    if owner is not None:
+    if owner is not None and owner not in homes:
         homes.append(owner)
-    if _wsl(env, wsl):
-        for user in windows_user_homes(windows_root):
-            if (user / ".gemini" / "antigravity").is_dir() or (user / ".t3" / "userdata").is_dir():
-                homes.append(user)
-    unique = []
-    for path in homes:
-        if path not in unique:
-            unique.append(path)
-    return unique
+    return homes
+
+
+def own_userdata_dirs(userdata, env=None, home=None):
+    """The chosen T3 folder plus, when it is elsewhere (WSL picking Windows), this home's own one."""
+    env = os.environ if env is None else env
+    dirs = [Path(userdata)]
+    if not env.get("T3CODE_HOME"):
+        local = (Path.home() if home is None else Path(home)) / ".t3" / "userdata"
+        if local not in dirs and local.is_dir():
+            dirs.append(local)
+    return dirs
 
 
 def conversation_dirs(userdata_dirs, homes):
@@ -692,19 +696,21 @@ def main():
               for bounds in [window_bounds(bucket, now)] if bounds]
     since = max(min(starts, default=now - LOOKBACK), now - LOOKBACK)
     userdata = userdata_dir()
-    existing = [u for u in userdata_candidates() if u.is_dir()]
-    directories = conversation_dirs(existing or [userdata], data_homes(userdata))
+    directories = conversation_dirs(own_userdata_dirs(userdata), data_homes(userdata))
     conversations = read_conversations(directories, since=since)
     cache = read_cache(userdata)
     turns = read_ledger(userdata)
     calls = merge_calls(conversations, cache)
     sources = [name for name, found in (("conversations", conversations), ("cache", cache)) if found is not None]
+    seen_families = {record["family"] for record in calls} | {turn["family"] for turn in turns or []}
 
     # Each group gets the calls of its own models. If no group is named after Gemini, the first one
     # takes the Gemini calls (they are nearly all of the local history).
     families = {i: group_family((g or {}).get("name")) for i, g in enumerate(raw_groups)}
     if "gemini" not in families.values():
         families[0] = "gemini"
+    # A non-Gemini group with no local calls at all shows the pool only, rather than "0% yours".
+    families = {i: f for i, f in families.items() if f == "gemini" or f in seen_families}
 
     groups = []
     for index, group in enumerate(raw_groups):
