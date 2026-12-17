@@ -53,9 +53,64 @@ def make_t3(home, cache_rows=None, turns=None, threads=None, cache_version=1):
     return userdata
 
 
-def usage(inp, cached, out, reasoning=0, status="complete"):
+def usage(inp, cached, out, reasoning=0, status="complete", models=None):
     return {"inputTokens": inp, "cachedInputTokens": cached, "outputTokens": out,
-            "reasoningTokens": reasoning, "cacheCreationTokens": 0, "usageStatus": status}
+            "reasoningTokens": reasoning, "cacheCreationTokens": 0, "usageStatus": status,
+            "models": models or ["gemini-4-neon-xhigh"]}
+
+
+def pb_varint(value):
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        out.append(byte | (0x80 if value else 0))
+        if not value:
+            return bytes(out)
+
+
+def pb(*fields):
+    """Encode (field, value) pairs: ints as varints, bytes/str as length-delimited."""
+    out = b""
+    for field, value in fields:
+        if isinstance(value, int):
+            out += pb_varint(field << 3) + pb_varint(value)
+        else:
+            raw = value.encode() if isinstance(value, str) else value
+            out += pb_varint(field << 3 | 2) + pb_varint(len(raw)) + raw
+    return out
+
+
+def pb_time(moment):
+    seconds = int(moment.timestamp())
+    return pb((1, seconds), (2, int((moment.timestamp() - seconds) * 1e9)))
+
+
+def step(moment, response_id, uncached, cached, output, reasoning=0, model=1535):
+    """A steps.metadata blob shaped like Antigravity's: 7 = completion time, 9 = usage."""
+    call = pb((1, model), (2, uncached), (3, output), (5, cached), (6, 24), (7, response_id),
+              (9, reasoning), (10, output - reasoning), (11, response_id))
+    return pb((1, pb_time(moment - timedelta(seconds=5))), (3, 2), (7, pb_time(moment)),
+              (8, pb_time(moment)), (9, call), (11, model))
+
+
+def make_conversation(directory, name, steps, models=((1535, "gemini-4-neon"),)):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(directory / name)
+    db.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)")
+    db.execute("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)")
+    for index, metadata in enumerate(steps):
+        db.execute("INSERT INTO steps VALUES (?, 15, ?)", (index, metadata))
+    for index, (enum, model) in enumerate(models):
+        db.execute("INSERT INTO gen_metadata VALUES (?, ?)", (index, pb((1, pb((3, enum), (19, model))))))
+    db.commit()
+    db.close()
+    return directory
+
+
+def gemini(calls, turns, sources=(), start=START, end=END):
+    return quota.personal_usage(calls, turns, start, end, "gemini", sources)
 
 
 class ParseTime(unittest.TestCase):
@@ -87,39 +142,46 @@ class Usage(unittest.TestCase):
             ("pt-other", "completed", iso(mid), iso(mid), usage(777, 0, 7)),
             ("pt-ag", "completed", iso(START - timedelta(hours=1)), iso(START - timedelta(hours=1)), usage(5, 0, 5)),
         ])
-        total, source = quota.personal_usage(None, quota.read_ledger(userdata), START, END)
+        total, source, skipped = gemini(None, quota.read_ledger(userdata))
         self.assertEqual(source, "t3-events")
-        self.assertEqual(total["calls"], 2)
+        self.assertEqual((total["calls"], total["turns"]), (0, 2))  # ledger rows are turns, not calls
+        self.assertEqual(skipped, 1)  # the "unavailable" turn spent quota but has no numbers
         self.assertEqual(total["cachedInput"], 1000)
         self.assertEqual(total["uncachedInput"], 100 + 100)
         self.assertEqual(total["output"], 60)
         self.assertEqual(total["reasoning"], 20)
         self.assertEqual(total["tokens"], 1000 + 200 + 60)  # input (with cached) + output, not cached twice
 
-    def test_merge_adds_only_turns_newer_than_the_cache(self):
+    def test_merge_adds_only_turns_newer_than_the_newest_call(self):
         t0 = START + timedelta(days=1)
         cutoff = t0 + timedelta(hours=1)
         userdata = make_t3(
             self.tmp.name,
-            cache_rows=[(t0, "r1", (10, 100, 0, 5, 2)), (cutoff, "r2", (10, 100, 0, 5, 2))],
+            cache_rows=[(t0, "antigravity:11:r1", (10, 100, 0, 5, 2)), (cutoff, "antigravity:11:r2", (10, 100, 0, 5, 2))],
             turns=[
-                # already represented in the cache: starts before its newest call
+                # already represented by the calls: starts before the newest one
                 ("pt-ag", "completed", iso(t0), iso(cutoff + timedelta(minutes=5)), usage(110, 100, 5)),
-                # fresh turn the cache has not scanned yet
+                ("pt-ag", "completed", iso(t0), iso(cutoff + timedelta(minutes=6)), usage(1, 0, 1, status="unavailable")),
+                # fresh turns nothing else has seen yet
                 ("pt-ag", "completed", iso(cutoff + timedelta(minutes=30)), iso(cutoff + timedelta(hours=1)),
                  usage(1100, 1000, 50)),
+                ("pt-ag", "completed", iso(cutoff + timedelta(minutes=40)), iso(cutoff + timedelta(hours=2)),
+                 usage(1, 0, 1, status="unavailable")),
             ])
-        total, source = quota.personal_usage(quota.read_cache(userdata), quota.read_ledger(userdata), START, END)
+        cache = quota.read_cache(userdata)
+        total, source, skipped = gemini(quota.merge_calls(cache), quota.read_ledger(userdata), ["cache"])
         self.assertEqual(source, "cache+t3-events")
-        self.assertEqual(total["calls"], 3)  # 2 deduped cache calls + 1 fresh turn
+        self.assertEqual((total["calls"], total["turns"]), (2, 1))  # 2 deduped cache calls + 1 fresh turn
         self.assertEqual(total["tokens"], 2 * (10 + 100 + 5) + (1100 + 50))
+        self.assertEqual(skipped, 1)  # only the uncovered unavailable turn
 
     def test_cache_alone_dedupes_and_windows(self):
         inside, outside = START + timedelta(hours=2), END + timedelta(hours=2)
         userdata = make_t3(self.tmp.name, cache_rows=[
             (inside, "a", (1, 2, 3, 4, 5)), (outside, "b", (100, 100, 100, 100, 100))])
-        total, source = quota.personal_usage(quota.read_cache(userdata), None, START, END)
+        total, source, skipped = gemini(quota.merge_calls(quota.read_cache(userdata)), None, ["cache"])
         self.assertEqual(source, "cache")
+        self.assertIsNone(skipped)  # no ledger: unknown, not zero
         self.assertEqual((total["calls"], total["tokens"], total["reasoning"]), (1, 1 + 2 + 3 + 4, 5))
 
     def test_unknown_cache_version_is_ignored(self):
@@ -132,33 +194,170 @@ class Usage(unittest.TestCase):
         (userdata / "usage-antigravity-cache-v1.json").write_text("{not json")
         self.assertIsNone(quota.read_cache(userdata))
         self.assertIsNone(quota.read_ledger(userdata))
-        self.assertEqual(quota.personal_usage(None, None, START, END)[1], "none")
+        self.assertIsNone(quota.read_conversations([str(userdata)]))
+        self.assertEqual(gemini(None, None)[1], "none")
 
     def test_naive_ledger_timestamps_do_not_crash(self):
         userdata = make_t3(self.tmp.name, turns=[
             ("pt-ag", "completed", "2026-12-06T10:00:00", "2026-12-06T10:05:00", usage(100, 40, 10))])
-        total, _ = quota.personal_usage(None, quota.read_ledger(userdata), START, END)
+        total, _, _ = gemini(None, quota.read_ledger(userdata))
         self.assertEqual(total["tokens"], 110)
 
 
+class Conversations(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_parse_step_reads_usage_by_field_path(self):
+        when = START + timedelta(hours=1, microseconds=500000)
+        # An id that happens to parse as a protobuf message must still come back as text.
+        call = quota.parse_step(step(when, "GUgv-rcDqLvd", 40543, 1200, 620, 413))
+        self.assertEqual(call["id"], "GUgv-rcDqLvd")
+        self.assertEqual(call["values"], (40543, 1200, 0, 620, 413))
+        self.assertEqual(call["model"], 1535)
+        self.assertLess(abs((call["when"] - when).total_seconds()), 0.001)
+        self.assertIsNone(quota.parse_step(pb((1, pb_time(when)), (3, 4))))  # not a model call
+        with self.assertRaises(ValueError):
+            quota.parse_step(b"\x0a\xff")  # truncated
+
+    def test_reads_dedupes_and_attributes_by_model(self):
+        mid = START + timedelta(days=1)
+        a = make_conversation(Path(self.tmp.name) / "t3", "a.db", [
+            step(mid, "r1", 100, 1000, 10, 4),
+            step(mid + timedelta(minutes=1), "r2", 200, 0, 20),
+            step(START - timedelta(days=3), "old", 9, 9, 9),
+            b"\x0a\xff",  # corrupt row: skipped, not fatal
+            pb((3, 4)),  # user input step: no usage
+        ])
+        b = make_conversation(Path(self.tmp.name) / "ide", "b.db", [
+            step(mid, "r1", 100, 1000, 10, 4),  # the same call seen from a parent conversation
+            step(mid + timedelta(minutes=2), "c1", 7, 0, 3, model=1600),
+        ], models=((1535, "gemini-4-neon"), (1600, "claude-opus-5-5")))
+        read = quota.read_conversations([str(a), str(b), str(Path(self.tmp.name) / "missing")],
+                                        since=START - timedelta(days=1))
+        self.assertEqual(read["databases"], 2)
+        self.assertEqual(sorted(r["id"] for r in read["records"]), ["c1", "r1", "r2"])
+
+        total, source, skipped = gemini(quota.merge_calls(read), None, ["conversations"])
+        self.assertEqual(source, "conversations")
+        self.assertEqual((total["calls"], total["tokens"], total["reasoning"]), (2, 1110 + 220, 4))
+        claude, _, _ = quota.personal_usage(quota.merge_calls(read), None, START, END, "claude-gpt")
+        self.assertEqual((claude["calls"], claude["tokens"]), (1, 10))
+
+    def test_conversations_win_over_cache_and_cover_unavailable_turns(self):
+        mid = START + timedelta(days=1)
+        conv = make_conversation(Path(self.tmp.name) / "conv", "a.db", [
+            step(mid, "r1", 100, 1000, 10),
+            step(mid + timedelta(minutes=10), "r2", 300, 3000, 30),  # newer than the cache's last scan
+        ])
+        # The cache saw r1 (with a wrong, later time) and a call whose conversation file is gone.
+        userdata = make_t3(self.tmp.name, cache_rows=[
+            (mid + timedelta(hours=2), "antigravity:11:r1", (100, 1000, 0, 10, 0)),
+            (mid - timedelta(hours=1), "antigravity:11:gone", (1, 1, 0, 1, 0)),
+        ], turns=[
+            # T3 lost the usage of this turn, but its call r2 is in the conversation database
+            ("pt-ag", "completed", iso(mid + timedelta(minutes=5)), iso(mid + timedelta(minutes=11)),
+             usage(0, 0, 0, status="unavailable")),
+        ])
+        calls = quota.merge_calls(quota.read_conversations([str(conv)]), quota.read_cache(userdata))
+        total, source, skipped = gemini(calls, quota.read_ledger(userdata), ["conversations", "cache"])
+        self.assertEqual(source, "conversations+cache")
+        self.assertEqual(total["calls"], 3)
+        self.assertEqual(total["tokens"], 1110 + 3330 + 3)
+        self.assertEqual(skipped, 0)
+        # Not double counted outside the window either: r1 keeps its true time.
+        early, _, _ = gemini(calls, None, start=mid + timedelta(hours=1))
+        self.assertEqual(early["calls"], 0)
+
+
 class Discovery(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def touch(self, path, age=0):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+        os.chmod(path, 0o755)
+        stamp = time.time() - age
+        os.utime(path, (stamp, stamp))
+        return path
+
     def test_t3_home_and_newest_agy(self):
-        with tempfile.TemporaryDirectory() as home:
-            old = Path(home) / "tools" / "antigravity-acp" / "x" / "versions" / "1.9.0" / "agy.exe"
-            new = Path(home) / "tools" / "antigravity-acp" / "x" / "versions" / "1.10.0" / "agy.exe"
-            for path, age in ((old, 100), (new, 0)):
-                path.parent.mkdir(parents=True)
-                path.write_text("")
-                os.chmod(path, 0o755)
-                stamp = time.time() - age
-                os.utime(path, (stamp, stamp))
-            with mock.patch.dict(os.environ, {"T3CODE_HOME": home}), mock.patch("shutil.which", return_value=None):
-                self.assertEqual(quota.userdata_dir(), Path(home) / "userdata")
-                self.assertEqual(Path(quota.find_agy()), new)  # 1.10.0 beats 1.9.0
+        home = self.root / "t3home"
+        old = self.touch(home / "tools" / "antigravity-acp" / "x" / "versions" / "1.9.0" / "agy.exe", 100)
+        new = self.touch(home / "tools" / "antigravity-acp" / "x" / "versions" / "1.10.0" / "agy.exe")
+        env = {"T3CODE_HOME": str(home)}
+        with mock.patch("shutil.which", return_value=None):
+            self.assertEqual(quota.userdata_dir(env=env), home / "userdata")
+            self.assertEqual(Path(quota.find_agy(env=env, home=self.root / "nobody", wsl=False)), new)
+        self.assertNotEqual(old, new)
+
+    def test_is_wsl(self):
+        self.assertTrue(quota.is_wsl({"WSL_DISTRO_NAME": "Ubuntu"}, ""))
+        self.assertTrue(quota.is_wsl({}, "Linux version 6.6.87.2-microsoft-standard-WSL2"))
+        self.assertFalse(quota.is_wsl({}, "Linux version 6.8.0-45-generic (buildd@lcy02)"))
+
+    def test_wsl_picks_most_recently_used_t3_folder(self):
+        linux_home = self.root / "home" / "me"
+        users = self.root / "Users"
+        (linux_home / ".t3" / "userdata").mkdir(parents=True)  # exists, but T3 never ran here
+        self.touch(users / "Alice" / ".t3" / "userdata" / "statev2.sqlite", 3600)
+        self.touch(users / "Bob" / ".t3" / "userdata" / "usage-antigravity-cache-v1.json", 60)
+        self.touch(users / "Public" / ".t3" / "userdata" / "statev2.sqlite")  # not a person
+        (users / "Default").mkdir()
+        args = dict(env={}, home=linux_home, wsl=True, windows_root=str(users))
+        self.assertEqual(quota.userdata_candidates(**args), [
+            linux_home / ".t3" / "userdata", users / "Alice" / ".t3" / "userdata", users / "Bob" / ".t3" / "userdata"])
+        self.assertEqual(quota.userdata_dir(**args), users / "Bob" / ".t3" / "userdata")
+
+        # Fresh Linux-side T3 data wins over older Windows data.
+        self.touch(linux_home / ".t3" / "userdata" / "statev2.sqlite-wal")
+        self.assertEqual(quota.userdata_dir(**args), linux_home / ".t3" / "userdata")
+        # Outside WSL, and with T3CODE_HOME, Windows folders are never considered.
+        self.assertEqual(quota.userdata_candidates(env={}, home=linux_home, wsl=False, windows_root=str(users)),
+                         [linux_home / ".t3" / "userdata"])
+        self.assertEqual(quota.userdata_candidates(env={"T3CODE_HOME": str(self.root / "x")}, home=linux_home,
+                                                   wsl=True, windows_root=str(users)), [self.root / "x" / "userdata"])
+
+    def test_wsl_conversation_dirs_and_windows_agy(self):
+        linux_home = self.root / "home" / "me"
+        users = self.root / "Users"
+        userdata = users / "Bob" / ".t3" / "userdata"
+        conv = userdata / "providers" / "antigravity" / "abc" / "antigravity-acp" / "conversations"
+        ide = users / "Bob" / ".gemini" / "antigravity" / "conversations"
+        cli = linux_home / ".gemini" / "antigravity-cli" / "conversations"
+        for path in (conv, ide, cli):
+            path.mkdir(parents=True)
+        homes = quota.data_homes(userdata, env={}, home=linux_home, wsl=True, windows_root=str(users))
+        self.assertEqual(homes, [linux_home, users / "Bob"])
+        self.assertEqual(quota.conversation_dirs([userdata], homes), [str(conv), str(cli), str(ide)])
+
+        exe = self.touch(users / "Bob" / ".t3" / "tools" / "antigravity-acp" / "win32-x64" / "versions" / "v1" / "agy.exe")
+        with mock.patch("shutil.which", return_value=None):
+            found = quota.find_agy(env={}, home=linux_home, wsl=True, windows_root=str(users))
+            self.assertEqual(Path(found), exe)
+            # A native Linux agy is preferred over the Windows one.
+            native = self.touch(linux_home / ".local" / "bin" / "agy", 1000)
+            found = quota.find_agy(env={}, home=linux_home, wsl=True, windows_root=str(users))
+            self.assertEqual(Path(found), native)
+            self.assertIsNone(quota.find_agy(env={}, home=self.root / "empty", wsl=False))
 
 
 class Main(unittest.TestCase):
-    def test_only_gemini_group_gets_personal_usage(self):
+    def run_main(self, home, agy, homes=None):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"T3CODE_HOME": home}), \
+                mock.patch.object(quota, "find_agy", return_value="agy"), \
+                mock.patch.object(quota, "run_agy", return_value=agy), \
+                mock.patch.object(quota, "data_homes", return_value=homes or []), \
+                contextlib.redirect_stdout(out):
+            quota.main()
+        return json.loads(out.getvalue())
+
+    def test_groups_get_their_own_models_and_lower_bound_is_flagged(self):
         reset = iso(datetime.now(UTC) + timedelta(days=1))
         agy = {"command": {"data": {"groups": [
             {"name": "Gemini Models", "buckets": [
@@ -168,22 +367,42 @@ class Main(unittest.TestCase):
                 {"window": "weekly", "remaining_fraction": 1.5, "reset_time": reset}]}]}}}
         with tempfile.TemporaryDirectory() as home:
             when = datetime.now(UTC) - timedelta(hours=3)
-            make_t3(home, turns=[("pt-ag", "completed", iso(when), iso(when), usage(1000, 600, 40))])
-            out = io.StringIO()
-            with mock.patch.dict(os.environ, {"T3CODE_HOME": home}), \
-                    mock.patch.object(quota, "find_agy", return_value="agy"), \
-                    mock.patch.object(quota, "run_agy", return_value=agy), \
-                    contextlib.redirect_stdout(out):
-                quota.main()
-        result = json.loads(out.getvalue())
-        gemini, claude = result["groups"]
-        weekly, five = gemini["windows"]
+            make_t3(home, turns=[
+                ("pt-ag", "completed", iso(when), iso(when), usage(1000, 600, 40)),
+                ("pt-ag", "completed", iso(when), iso(when), usage(0, 0, 0, status="unavailable")),
+                ("pt-ag", "completed", iso(when), iso(when), usage(10, 0, 5, models=["claude-opus-5-5"])),
+            ])
+            result = self.run_main(home, agy)
+        gemini_group, claude = result["groups"]
+        weekly, five = gemini_group["windows"]
         self.assertEqual(weekly["personal"]["tokens"], 1040)
+        self.assertEqual(weekly["personal"]["turns"], 1)
         self.assertEqual(weekly["personalSource"], "t3-events")
+        self.assertEqual(weekly["skippedTurns"], 1)
+        self.assertTrue(weekly["personalLowerBound"])
         self.assertTrue(five["disabled"])
         self.assertEqual(five["personal"]["tokens"], 0)
-        self.assertEqual(claude["windows"][0]["personal"]["tokens"], 0)
+        self.assertEqual(claude["windows"][0]["personal"]["tokens"], 15)
         self.assertEqual(claude["windows"][0]["remaining"], 1.0)  # clamped
+        self.assertIsNotNone(result["usageSources"]["ledgerTurns"])
+
+    def test_conversations_make_the_share_complete(self):
+        reset = datetime.now(UTC) + timedelta(days=1)
+        agy = {"command": {"data": {"groups": [
+            {"name": "Gemini Models", "buckets": [{"window": "weekly", "remaining_fraction": 0.5, "reset_time": iso(reset)}]}]}}}
+        with tempfile.TemporaryDirectory() as home:
+            when = datetime.now(UTC) - timedelta(hours=3)
+            make_t3(home, turns=[("pt-ag", "completed", iso(when - timedelta(minutes=1)), iso(when),
+                                  usage(0, 0, 0, status="unavailable"))])
+            make_conversation(Path(home) / "userdata" / "providers" / "antigravity" / "h" / "antigravity-acp" / "conversations",
+                              "c.db", [step(when, "r1", 100, 900, 50)])
+            result = self.run_main(home, agy)
+        weekly = result["groups"][0]["windows"][0]
+        self.assertEqual(weekly["personalSource"], "conversations")
+        self.assertEqual((weekly["personal"]["tokens"], weekly["personal"]["calls"]), (1050, 1))
+        self.assertEqual(weekly["skippedTurns"], 0)
+        self.assertFalse(weekly["personalLowerBound"])
+        self.assertEqual(result["usageSources"]["conversationDatabases"], 1)
 
 
 class RunAgy(unittest.TestCase):
