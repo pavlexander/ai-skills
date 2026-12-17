@@ -12,6 +12,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 DEFAULT_WEEKLY_POOL_TOKENS = 1_536_000_000
+# Measured once (Dec 14, 2026): between two `agy usage` readings inside the same 5-hour and weekly
+# windows, the 5-hour bucket's used fraction rose 1.65x as much as the weekly one. The same calls
+# drain both buckets, so a 5-hour pool holds about weekly / 1.65 tokens.
+FIVE_HOUR_SHARE_OF_WEEKLY = 0.6
+# Older configs stored the previous default (one week's even pace) explicitly; treat it as unset.
+LEGACY_FIVE_HOUR_RATIO = 5 / 168
 SUM_KEYS = ("tokens", "uncachedInput", "cachedInput", "cacheWrite", "output", "reasoning")
 SSH_ENV_VARS = ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
 WINDOWS_USERS_ROOT = "/mnt/c/Users"
@@ -199,11 +205,11 @@ def read_config():
         if value > 0:
             weekly = value
         value = int(config.get("fiveHourPoolTokens") or 0)
-        if value > 0:
+        if value > 0 and value != round(weekly * LEGACY_FIVE_HOUR_RATIO):
             five_hour = value
     except (OSError, ValueError, TypeError, AttributeError):
         pass  # missing or malformed config: keep the defaults
-    return weekly, five_hour or round(weekly * 5 / 168)
+    return weekly, five_hour or round(weekly * FIVE_HOUR_SHARE_OF_WEEKLY)
 
 
 _FRACTION = re.compile(r"\.(\d+)")

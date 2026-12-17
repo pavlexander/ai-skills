@@ -46,16 +46,25 @@ function Get-T3Home {
 
 $configPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'config.json'
 $WeeklyPoolTokens = 1536000000
-$FiveHourPoolTokens = 45714286
+$FiveHourPoolTokens = $null
 if (Test-Path $configPath) {
-  $config = Get-Content $configPath -Raw | ConvertFrom-Json
-  if ($null -ne $config.weeklyPoolTokens) { $WeeklyPoolTokens = [long]$config.weeklyPoolTokens }
-  if ($null -ne $config.fiveHourPoolTokens) {
-    $FiveHourPoolTokens = [long]$config.fiveHourPoolTokens
-  } else {
-    $FiveHourPoolTokens = [long]([math]::Round($WeeklyPoolTokens * 5 / 168))
+  try {
+    $config = Get-Content $configPath -Raw | ConvertFrom-Json
+    if ($null -ne $config.weeklyPoolTokens -and [long]$config.weeklyPoolTokens -gt 0) { $WeeklyPoolTokens = [long]$config.weeklyPoolTokens }
+    if ($null -ne $config.fiveHourPoolTokens -and [long]$config.fiveHourPoolTokens -gt 0) {
+      $FiveHourPoolTokens = [long]$config.fiveHourPoolTokens
+    }
+  } catch {
+    # malformed config: keep the defaults
   }
 }
+# Older configs stored the previous default (weekly * 5 / 168) explicitly; treat it as unset.
+if ($null -ne $FiveHourPoolTokens -and $FiveHourPoolTokens -eq [long][math]::Round($WeeklyPoolTokens * 5 / 168)) {
+  $FiveHourPoolTokens = $null
+}
+# Measured once: inside the same windows the 5-hour bucket drained 1.65x as fast as the weekly
+# one, so a 5-hour pool holds about weekly / 1.65 tokens (same as quota.py).
+if ($null -eq $FiveHourPoolTokens) { $FiveHourPoolTokens = [long][math]::Round($WeeklyPoolTokens * 0.6) }
 
 function Find-Agy {
   $cmd = Get-Command agy.exe -ErrorAction SilentlyContinue

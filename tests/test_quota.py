@@ -346,6 +346,23 @@ class Discovery(unittest.TestCase):
             self.assertIsNone(quota.find_agy(env={}, home=self.root / "empty", wsl=False))
 
 
+class Config(unittest.TestCase):
+    def run_config(self, payload):
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = Path(tmp) / "scripts"
+            scripts.mkdir()
+            (Path(tmp) / "config.json").write_text(json.dumps(payload))
+            with mock.patch.object(quota, "__file__", str(scripts / "quota.py")):
+                return quota.read_config()
+
+    def test_five_hour_default_and_legacy_value(self):
+        self.assertEqual(self.run_config({"weeklyPoolTokens": 1000}), (1000, 600))
+        # The old default (weekly * 5 / 168) written into configs is treated as unset.
+        self.assertEqual(self.run_config({"weeklyPoolTokens": 1536000000, "fiveHourPoolTokens": 45714286}),
+                         (1536000000, 921600000))
+        self.assertEqual(self.run_config({"weeklyPoolTokens": 1000, "fiveHourPoolTokens": 77}), (1000, 77))
+
+
 class Main(unittest.TestCase):
     def run_main(self, home, agy, homes=None):
         out = io.StringIO()
